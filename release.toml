@@ -1,0 +1,6 @@
+[product]
+version = "1.0.0"
+
+[cores]
+default = "baseline"
+bundled = ["baseline", "astra-persistent-v58"]

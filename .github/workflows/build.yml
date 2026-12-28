@@ -1,0 +1,171 @@
+name: Build and verify Eye Inside Next
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      targets: ${{ steps.plan.outputs.targets }}
+      full: ${{ steps.plan.outputs.full }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch || "$GITHUB_REF" == refs/tags/* ]]; then
+            echo 'targets=["linux-x64","windows-x64","macos-arm64","macos-x64"]' >> "$GITHUB_OUTPUT"
+            echo 'full=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'targets=["linux-x64"]' >> "$GITHUB_OUTPUT"
+            echo 'full=false' >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    continue-on-error: ${{ startsWith(matrix.target, 'macos-') }}
+    runs-on: ${{ fromJSON('{"linux-x64":"ubuntu-24.04","windows-x64":"windows-2025","macos-arm64":"macos-15","macos-x64":"macos-15-intel"}')[matrix.target] }}
+    timeout-minutes: 60
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          persist-credentials: false
+          token: ${{ secrets.TRAINER_READ_TOKEN || github.token }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+          update: true
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bin = Join-Path '${{ steps.msys.outputs.msys2-location }}' 'ucrt64\bin'
+          "CXX=$bin\g++.exe" >> $env:GITHUB_ENV
+          "$bin" >> $env:GITHUB_PATH
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-14
+          echo 'CXX=g++-14' >> "$GITHUB_ENV"
+      - if: runner.os == 'macOS'
+        run: |
+          command -v g++-15 || brew install gcc@15
+          cxx=$(command -v g++-15 || echo "$(brew --prefix gcc@15)/bin/g++-15")
+          echo "CXX=$cxx" >> "$GITHUB_ENV"
+      - run: python -m pip install -r requirements-build.txt
+      - name: Verify tag, platform and pinned source revisions
+        shell: bash
+        run: |
+          python -c 'import os,sys; sys.path.insert(0,"tools"); import build; assert build.PLATFORM == os.environ["TARGET"]; assert os.environ["GITHUB_REF_TYPE"] != "tag" or os.environ["GITHUB_REF_NAME"] == "v"+build.RELEASE["product"]["version"]'
+          git submodule status --recursive | tee submodules.txt
+          if grep -Eq '^[-+U]' submodules.txt; then exit 1; fi
+      - name: Build the native runtime
+        run: python tools/build.py --all
+      - run: python tools/test.py
+      - name: Build the standalone Python wheel
+        run: python tools/build_wheel.py
+      - name: Audit and tag the Linux wheel
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install 'auditwheel>=6.8,<7' patchelf
+          mkdir -p build/linux-wheel
+          mv dist/*.whl build/linux-wheel/
+          python -m auditwheel repair --plat auto -w dist build/linux-wheel/*.whl
+      - name: Verify the finished wheel in a clean Python installation
+        run: python tools/test_wheel.py
+      - run: python -m pip install twine
+      - run: python -m twine check --strict "dist/*.whl"
+      - name: Build the Java 17 Fabric mod on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = python -c 'import tomllib; print(tomllib.load(open("release.toml","rb"))["product"]["version"])'
+          .\StrongholdTrainer\gradlew.bat -p StrongholdTrainer remapJar "-PtargetPlatform=$env:TARGET" "-Pmod_version=$version" --no-daemon
+      - name: Build the Java 17 Fabric mod on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("release.toml","rb"))["product"]["version"])')
+          bash StrongholdTrainer/gradlew -p StrongholdTrainer remapJar -PtargetPlatform="$TARGET" -Pmod_version="$version" --no-daemon
+      - run: python tools/test_java.py
+      - if: needs.plan.outputs.full == 'true'
+        run: python tests/integration_cores.py
+      - if: needs.plan.outputs.full == 'true'
+        run: python tools/package.py
+      - if: needs.plan.outputs.full == 'true'
+        run: python tools/test_package.py
+      - if: needs.plan.outputs.full == 'true'
+        run: python tools/release_assets.py --local
+      - if: needs.plan.outputs.full == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ matrix.target }}
+          path: |
+            dist/eye-inside-next-*-${{ matrix.target }}.jar
+            dist/eye_inside_next-*.whl
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  draft:
+    needs: build
+    if: github.repository == 'ClearColdWater/Eye-Inside-Next' && startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'packaging>=24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verified-*
+          merge-multiple: true
+          path: dist
+      - name: Require matching release versions and complete JAR and wheel pairs
+        run: python tools/release_assets.py --tag "$GITHUB_REF_NAME"
+      - name: Prepare the draft without publishing it
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          flags=()
+          if [[ "$version" == *-* ]]; then flags+=(--prerelease); fi
+          cat > notes.md <<'EOF'
+          Install one matching JAR in the mods folder of a Fabric 1.16.1 instance using Java 17 or later. Remove other StrongholdTrainer JARs. First launch and repair work offline.
+
+          For the standalone [Python API](https://github.com/ClearColdWater/Eye-Inside-Next/blob/main/docs/python-api.md), download the wheel for your platform and run `python -m pip install path/to/file.whl` with 64-bit CPython 3.11. The wheel includes both particle filters and runs without Minecraft or Java.
+
+          Windows x64 and Linux x64 are the primary targets. Linux has automated coverage only. Any attached macOS builds are experimental and have automated coverage only. Apple Silicon runs Eye Inside without the TensorFlow Native pipeline.
+          EOF
+          gh release create "$version" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Eye Inside Next $version" --notes-file notes.md "${flags[@]}" *.jar *.whl SHA256SUMS

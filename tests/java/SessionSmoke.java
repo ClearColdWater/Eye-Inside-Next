@@ -1,0 +1,137 @@
+import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
+import io.github.mjtb49.strongholdtrainer.eyeinside.BackendCapabilities;
+import io.github.mjtb49.strongholdtrainer.eyeinside.BeliefDigest;
+import io.github.mjtb49.strongholdtrainer.eyeinside.EyeInsideBackend;
+import io.github.mjtb49.strongholdtrainer.eyeinside.EyeInsideConfig;
+import io.github.mjtb49.strongholdtrainer.eyeinside.EyeInsideSession;
+import io.github.mjtb49.strongholdtrainer.eyeinside.ParticleSettings;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import static io.github.mjtb49.strongholdtrainer.eyeinside.ParticleSettings.BUDGET;
+import static io.github.mjtb49.strongholdtrainer.eyeinside.ParticleSettings.RUNS;
+import static io.github.mjtb49.strongholdtrainer.eyeinside.ParticleSettings.THREADS;
+
+/** Start the same Python process and loopback connection as the mod, without Minecraft. */
+public final class SessionSmoke {
+    private static final long FIRST_ROOM = 42000000294L;
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static JsonObject config(ParticleSettings settings, boolean paused) {
+        JsonObject config = new JsonObject();
+        config.add("environment", new JsonObject());
+        config.add("model", settings.payload(paused));
+        return config;
+    }
+
+    // A zero target waits for all pending work, including the last in-flight run on pause.
+    private static BeliefDigest await(EyeInsideSession session, int target) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (System.nanoTime() < deadline) {
+            EyeInsideSession.Update update = session.poll();
+            BeliefDigest digest = update.digest;
+            if (!update.running || (target > 0 && digest != null && digest.runs >= target)) {
+                check(digest != null, "Missing belief digest");
+                check(digest.error == null, digest.error);
+                check(digest.runs >= target, "Sampling stopped early at " + digest.runs);
+                return digest;
+            }
+            Thread.sleep(15);
+        }
+        throw new AssertionError("Timed out waiting for sampling");
+    }
+
+    private static void exercise(EyeInsideBackend backend) throws Exception {
+        BackendCapabilities caps = backend.start();
+        EyeInsideSession session = new EyeInsideSession(backend);
+        session.selectEnvironment(caps.defaultEnvironment().id);
+        session.selectModel(caps.defaultEnvironment().defaultModel().id);
+        ParticleSettings draft = new ParticleSettings(caps, new JsonObject());
+        draft.mode = "fixed";
+        draft.set(null, RUNS, new JsonPrimitive(3));
+        draft.set(null, THREADS, new JsonPrimitive(2));
+        draft.set(null, BUDGET, new JsonPrimitive(.051));
+        for (ParticleSettings.Field field : draft.core.fields) {
+            if (field.key.equals("pilot_rounds")) draft.set(draft.core, field, new JsonPrimitive(0));
+        }
+        check(!session.configure(config(draft, false)).running, "Sampling before begin");
+
+        // Reuse the crossing from test_environment.py. Step immediately, before polling begin.
+        session.begin(-1, -23, 15, config(draft, false));
+        session.step(Collections.singletonList(FIRST_ROOM));
+        BeliefDigest fixed = await(session, 0);
+        check(fixed.runs == 3 && fixed.threads == 2 && fixed.observedNodes == 6
+                && fixed.rounds.equals(Collections.singletonList(256L)), "Wrong fixed run");
+        check(fixed.evidenceEss != null && fixed.evidenceEss > 0 && fixed.forward(FIRST_ROOM) != null
+                && fixed.backtrack(FIRST_ROOM).probability == 0, "Missing posterior estimates");
+
+        // The two real cores share the budget and repetition policy. Only
+        // Baseline has a pilot_rounds override.
+        BackendCapabilities.FilterCore astra = caps.findCore("astra-persistent-v58");
+        check(astra != null, "Missing Astra Persistent v58");
+        {
+            check("Astra Persistent v58".equals(astra.name) && astra.name.equals(astra.versionedName()),
+                    "Astra display name and tooltip must include the version exactly once");
+            draft.core = astra;
+            JsonObject values = session.preview(draft.preview()).getAsJsonObject("values");
+            check(values.get("final_particles").getAsInt() == 280
+                    && values.get("resample_threshold").getAsDouble() == .66, "Astra Auto preview");
+            session.configure(config(draft, false));
+            BeliefDigest switched = await(session, 0);
+            check(astra.name.equals(switched.coreName) && switched.runs == 3 && switched.threads == 2
+                    && switched.observedNodes == 6 && switched.rounds.equals(Collections.singletonList(280L))
+                    && switched.forward(FIRST_ROOM) != null, "Astra sampling after core switch");
+            draft.core = caps.defaultCore;
+            session.configure(config(draft, false));
+            check(await(session, 0).rounds.equals(fixed.rounds), "Baseline overrides lost on switch");
+        }
+
+        draft.mode = "continuous";
+        session.configure(config(draft, false));
+        BeliefDigest continuous = await(session, 5);
+        session.configure(config(draft, true));
+        BeliefDigest paused = await(session, 0);
+        check(paused.paused && paused.runs >= continuous.runs
+                && session.poll().digest.runs == paused.runs, "Failed to pause");
+
+        draft.set(null, BUDGET, new JsonPrimitive(.12));
+        JsonObject preview = session.preview(draft.preview()).getAsJsonObject("values");
+        check(preview.get("final_particles").getAsInt() == 600
+                && session.poll().digest.runs == paused.runs, "Preview changed active run");
+        session.configure(config(draft, true));
+        BeliefDigest reset = await(session, 0);
+        check(reset.observedNodes == 6 && reset.runs == 1
+                && reset.rounds.equals(Collections.singletonList(600L)), "Budget change failed");
+        check(session.reloadCores().findCore("baseline") != null, "Missing baseline after reload");
+        check(await(session, 0).observedNodes == 6, "Reload lost exploration history");
+
+        session.stop();
+        EyeInsideSession.Update stopped = session.poll();
+        check(!stopped.running && stopped.digest == null, "Stale results after stop");
+    }
+
+    public static void main(String[] args) throws Exception {
+        AtomicBoolean disconnected = new AtomicBoolean();
+        EyeInsideConfig config = EyeInsideConfig.load(Path.of(URI.create(args[0])));
+        EyeInsideBackend backend = new EyeInsideBackend(config, "session-smoke",
+                () -> disconnected.set(true));
+        try {
+            exercise(backend);
+        } finally {
+            backend.close();
+        }
+        check(!disconnected.get(), "Unexpected backend disconnect");
+        String errors = new String(Files.readAllBytes(backend.getLogFile()), StandardCharsets.UTF_8);
+        check(!errors.contains("Traceback"), errors);
+    }
+}

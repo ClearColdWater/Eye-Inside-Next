@@ -1,0 +1,5 @@
+id = "baseline"
+name = "Baseline"
+version = "1.0.0"
+submission = "../../submissions/baseline/1.0.0/submission"
+settings = "settings.hpp"

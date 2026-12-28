@@ -1,0 +1,6 @@
+[submodule "StrongholdTrainer"]
+	path = StrongholdTrainer
+	url = https://github.com/ClearColdWater/Eye-Inside-StrongholdTrainer.git
+[submodule "bench"]
+	path = bench
+	url = https://github.com/ClearColdWater/Eye-Belief-Bench.git

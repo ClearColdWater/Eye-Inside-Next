@@ -1,0 +1,67 @@
+# Practicing stronghold navigation
+
+Open **Options → Eye Inside Next...**. The defaults are **Eye Inside** and **Baseline**. You can start playing while setup finishes. When the backend is ready, it catches up with the rooms you have already visited.
+
+## Choose a stronghold
+
+Use a separate single-player world for practice. StrongholdTrainer changes where strongholds generate so you can move quickly between runs.
+
+- Type `/newStronghold` to start at another stronghold's entrance.
+- To study a specific layout, choose **Review** on the world creation screen. Enter a seed, click **Load Seed**, pick a stronghold on the map, and click **Create World** to explore it in Spectator mode.
+- While inside a stronghold, choose **Reset Run to Stronghold Entrance** to restart from its first staircase. Try a different turn and compare your time.
+- Type `/stinfo help` for more in-game commands.
+
+## Read the hints
+
+With **Hints** on, the percentages at each exit show where Eye Belief thinks the portal room lies given what you have explored. The entrance can be the best choice if the portal is likely to be elsewhere in the stronghold. Estimates change as you visit more rooms.
+
+Open **Hints Settings...** to choose what you see.
+
+| Option | What it shows |
+| --- | --- |
+| **Player Trace** | The path you took through the stronghold. |
+| **Door Labels** | Text identifying the prediction, the correct route and the way back. |
+| **Predicted** | A green outline around the model's first choice. |
+| **Ground Truth** | A blue outline around the exit on the actual route to the portal. When the model agrees, the same exit has both outlines. |
+
+For a blind attempt, turn **Hints** off. To practice reading the estimates without seeing the answer, leave hints on and turn **Ground Truth** off.
+
+## Compare predictions
+
+With **ML Pipeline** set to **Eye Inside**, wait for setup to finish and open **Model Settings...**. Try **Baseline** and **Astra Persistent v58** at the same junction. Switching cores keeps the exploration path and starts a new estimate. The two cores have independent settings.
+
+On supported x64 systems you can also switch to **StrongholdTrainer Native**. Apple Silicon runs Eye Inside with timing and route statistics. The Native models and their scoring and review features are unavailable there.
+
+## Sampling settings
+
+| Control | What it does |
+| --- | --- |
+| **Particle Filter Core** | Switches between installed cores. After installing or upgrading a core, click **Reload** to refresh the list and keep your exploration history. |
+| **Baseline Settings...** | Opens settings for the selected core. The label changes with the core. A core can sample even if it registers no settings. |
+| **Mean Time Budget (s)** | Sets the target mean duration of a complete run, including all pilot rounds. Positive fractions are allowed. Actual time depends on the observation, threads, and core. |
+| **Repetition Mode** | **Single** runs once and exposes **Min. Unique Ancestors**. Set the threshold to zero to disable it. **Fixed** counts the first run toward the requested total. **Continuous** keeps sampling. All cores share the budget, mode, repeat count, and threshold. |
+| **Shared Settings...** | Sets the thread count and sampling seed. **Auto** uses the runtime's hardware thread count. The sampling seed is independent of the Minecraft world seed. |
+
+On a subpage, **Done** updates the draft. On the outermost page, **Done** saves the settings and applies them to the current observation. **Cancel** discards changes on the current page. **Reset to Defaults** resets only that page. Scroll with the mouse wheel or Page Up and Page Down.
+
+**Pause Sampling** lets the current run finish, then pauses additional runs. A new observation still triggers one run while sampling is paused. **Resume Sampling** continues accumulating results. Changing the core, its active parameters, the budget, the thread count, or the seed resets statistics for the current observation. Switching from Single to repeated sampling can reuse the first run. Switching back to Single starts a fresh independent run.
+
+Under **Hints Settings... → Eye Belief Details...**, you can independently toggle standard errors, effective sample size (ESS) for each door, evidence-equivalent ESS, and **Sampling Details**. Repeated modes display the pooled estimate and uncertainty. Both ESS measures are informational. See [Runtime statistics](runtime.md#estimators) for the formulas. **Sampling Details** shows the particle target for each round of the last completed run, the final surviving population, the seeds used, and the thread count. Only Single displays ancestor counts.
+
+## Install another core
+
+Only install cores you trust. They run native code. Unpack a ZIP for your platform into `.eye_inside_next/cores/` in the game instance. The result should contain `cores/<id>/manifest.json`. Open **Model Settings...**, click **Reload**, and select the new core.
+
+[Bundled IDs](../release.toml) are reserved. If a package is broken or conflicts with a bundled ID, other cores remain available. If your selected core is missing, restore it and reload or choose another one. The mod keeps your selection and settings until you change them.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| **Eye Inside Next...** is missing from Options | Verify that the instance you launched has Fabric Loader installed. In MultiMC, open **Edit Instance → Version** and look for **Fabric Loader**. Check that you put the JAR in that instance's `mods/` directory, then restart Minecraft. |
+| The menu appears but there are no predictions | Check installation status, make sure **Hints** is on, and check the selected core. Use **Retry** after a temporary failure. |
+| Installation failed or bundled files are missing | Click **Repair Installation** to restore the runtime and all bundled cores from your JAR. Use **Open Logs** for details. |
+
+To update or return to an older release, close Minecraft and replace the JAR. Updates and repairs preserve your custom cores, game settings, logs, and any legacy `.eye_inside/` directory.
+
+[Back to the README](../README.md)

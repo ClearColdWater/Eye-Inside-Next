@@ -1,0 +1,9 @@
+# Eye Inside Next
+
+- From the project root, run `python tools/build.py --all` followed by `python tools/test.py`. Tests use the installed runtime in `build/.eye_inside_next/runtime/backend/`. After editing the bridge, run the build first to sync the changes before testing.
+- Before adding a submission from `temp/` or upgrading a core, read [Adding or upgrading a core](docs/adding-a-core.md). Keep original submissions and SHA-256 inventories in `submissions/<family>/<version>/` and game adapters in `adapters/<id>/`. Run `python tools/check_core.py <id>` after building.
+- Initialize the pinned `bench/` and `StrongholdTrainer/` submodules with `git submodule update --init --recursive` after cloning or pulling a revision change. Commit changes inside the relevant submodule before updating its pointer in this repository.
+- The backend uses the shared headers in `bench/`. The in-game Baseline builds from `submissions/baseline/1.0.0/submission/`. Preserve `bench/submission/` as the benchmark's original. Keep game logic out of the benchmark and archived submissions. See the [core development guide](docs/cores.md) for interface details.
+- Java code lives in the `StrongholdTrainer/` submodule. Run `python tools/test_java.py` to verify the Java–backend handshake and real sampling without starting Minecraft. After changing the GUI or mixins, also run `.\StrongholdTrainer\gradlew.bat -p StrongholdTrainer remapJar`.
+- For protocol changes, consult [Runtime protocol and statistics](docs/runtime.md) and check both the Python and Java sessions. Run `python tests/integration_cores.py` for changes involving multiple cores, bundled resources, or live updates.
+- The release selection is in `release.toml`. Build the mod with `-PtargetPlatform=windows-x64` on Windows, then run `python tools/package.py` and `python tools/test_package.py`. See [Building and releasing](docs/release.md) for the other platforms.

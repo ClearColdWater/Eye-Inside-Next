@@ -1,0 +1,4 @@
+[build-system]
+requires = ["pybind11>=3.0,<4", "packaging>=24", "wheel>=0.45,<1"]
+build-backend = "build_wheel"
+backend-path = ["tools"]

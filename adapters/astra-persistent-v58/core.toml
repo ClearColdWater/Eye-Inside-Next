@@ -1,0 +1,5 @@
+id = "astra-persistent-v58"
+name = "Astra Persistent v58"
+version = "v58"
+submission = "../../submissions/astra-persistent/v58/submission"
+settings = "settings.hpp"
