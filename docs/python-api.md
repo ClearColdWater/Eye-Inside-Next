@@ -6,7 +6,7 @@ Use `eye_inside` to generate strongholds, explore them one room at a time and te
 
 ## Install
 
-Use **64-bit CPython 3.11**. Download the `.whl` for your platform from the [latest release](https://github.com/ClearColdWater/Eye-Inside-Next/releases/latest) and replace the path below with the downloaded filename.
+Use **64-bit CPython 3.11**. Download the `.whl` for your platform from the [GitHub Releases](https://github.com/ClearColdWater/Eye-Inside-Next/releases) and replace the path below with the downloaded filename.
 
 ```sh
 python -m pip install path/to/file.whl

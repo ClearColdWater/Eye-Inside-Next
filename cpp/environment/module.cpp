@@ -38,13 +38,23 @@ py::dict get_piece(const Stronghold& stronghold, size_t index) {
 }
 
 class Environment : public NativeEnvironment {
-    // The benchmark also models attempted but absent rooms. These remain in
-    // the observation, but there is no StructurePiece for Java to visit.
-    py::dict map_rooms(const std::vector<int>& indices) const {
+    py::dict map_rooms(const std::vector<int>& indices, bool include_hidden = false) const {
+        namespace helpers = EyeInside::env::helpers;
+        const auto& hashes = stronghold.getExtraInfo().ancestryHash;
         py::dict result;
         for (int index : indices) {
-            if (!EyeInside::env::helpers::isSynthetic(index))
-                result[py::int_(stronghold.getExtraInfo().ancestryHash[index])] = toObs(index);
+            if (!helpers::isSynthetic(index)) {
+                result[py::int_(hashes[index])] = toObs(index);
+            } else if (include_hidden) {
+                // An attempted Five Way side exit can be behind a wall even
+                // when placement failed. Use its original generation slot.
+                auto [parent_obs, slot] = helpers::decompose(index);
+                int parent = toGt(parent_obs);
+                if (helpers::isHidden(piece(parent), slot)) {
+                    auto hash = EyeBelief::utils::updateHash(hashes[parent], slot);
+                    result[py::int_(hash)] = toObs(index);
+                }
+            }
         }
         return result;
     }
@@ -54,6 +64,7 @@ public:
 
     py::dict frontiers() const { return map_rooms(observedFrontiers); }
     py::dict rooms() const { return map_rooms(observed); }
+    py::dict door_frontiers() const { return map_rooms(observedFrontiers, true); }
 
     double step_by_hash(std::uint64_t hash) {
         for (int index : observedFrontiers) {
@@ -85,6 +96,8 @@ PYBIND11_MODULE(_environment, m) {
              "Real observed rooms, including visited rooms, mapped to observation indices.")
         .def("get_action_frontiers_ancestry_hash", &Environment::frontiers,
              "Real unvisited rooms mapped to observation indices.")
+        .def("_door_frontiers", &Environment::door_frontiers,
+             "Frontiers for game hints, including unresolved hidden attempts without a room.")
         .def("step", &Environment::step_by_hash, py::arg("ancestry_hash"),
              "Visit a real frontier by hash and return the traversal cost.")
         .def("get_actions", &Environment::getActions,

@@ -18,6 +18,7 @@ class AstraPersistentTests(unittest.TestCase):
         self.assertEqual((core.name, core.version), ("Astra Persistent v58", "v58"))
         fields = {field["key"]: field for field in core.fields}
         self.assertEqual(set(fields), {"final_particles", "resample_threshold"})
+        self.assertTrue(all(f["advanced"] is True for f in fields.values()))
         final = fields["final_particles"]
         self.assertTrue(final["auto"])
         self.assertIsNone(final["default"])

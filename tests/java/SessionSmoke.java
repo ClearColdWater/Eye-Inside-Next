@@ -30,7 +30,8 @@ public final class SessionSmoke {
     private static JsonObject config(ParticleSettings settings, boolean paused) {
         JsonObject config = new JsonObject();
         config.add("environment", new JsonObject());
-        config.add("model", settings.payload(paused));
+        settings.setPaused(paused);
+        config.add("model", settings.payload());
         return config;
     }
 
@@ -57,7 +58,7 @@ public final class SessionSmoke {
         session.selectEnvironment(caps.defaultEnvironment().id);
         session.selectModel(caps.defaultEnvironment().defaultModel().id);
         ParticleSettings draft = new ParticleSettings(caps, new JsonObject());
-        draft.mode = "fixed";
+        draft.setMode("fixed");
         draft.set(null, RUNS, new JsonPrimitive(3));
         draft.set(null, THREADS, new JsonPrimitive(2));
         draft.set(null, BUDGET, new JsonPrimitive(.051));
@@ -65,6 +66,18 @@ public final class SessionSmoke {
             if (field.key.equals("pilot_rounds")) draft.set(draft.core, field, new JsonPrimitive(0));
         }
         check(!session.configure(config(draft, false)).running, "Sampling before begin");
+
+        // Seed 16 attempts a hidden upper right exit (slot 4) but generates
+        // no room. It still has a forecast, also seen from the straight exit.
+        session.begin(16, -23, 15, config(draft, false));
+        session.step(Collections.singletonList(FIRST_ROOM));
+        BeliefDigest crossing = await(session, 0);
+        BeliefDigest.Estimate hidden = crossing.forward(494826422153510928L);
+        check(hidden != null && hidden.probability > 0 && hidden.standardError != null,
+                "Missing hidden Five Way estimate");
+        check(crossing.backtrack(494826422153510924L).probability == hidden.probability,
+                "Backtrack omitted the hidden Five Way exit");
+        check(crossing.forward(494826422153510927L) == null, "Unattempted exit has a label");
 
         // Reuse the crossing from test_environment.py. Step immediately, before polling begin.
         session.begin(-1, -23, 15, config(draft, false));
@@ -74,6 +87,8 @@ public final class SessionSmoke {
                 && fixed.rounds.equals(Collections.singletonList(256L)), "Wrong fixed run");
         check(fixed.evidenceEss != null && fixed.evidenceEss > 0 && fixed.forward(FIRST_ROOM) != null
                 && fixed.backtrack(FIRST_ROOM).probability == 0, "Missing posterior estimates");
+
+        check(fixed.forward(494826422153510926L) == null, "Visibly absent exit has a label");
 
         // The two real cores share the budget and repetition policy. Only
         // Baseline has a pilot_rounds override.
@@ -96,7 +111,7 @@ public final class SessionSmoke {
             check(await(session, 0).rounds.equals(fixed.rounds), "Baseline overrides lost on switch");
         }
 
-        draft.mode = "continuous";
+        draft.setMode("continuous");
         session.configure(config(draft, false));
         BeliefDigest continuous = await(session, 5);
         session.configure(config(draft, true));

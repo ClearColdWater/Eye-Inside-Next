@@ -69,14 +69,14 @@ public final class ProtocolSmoke {
         check(caps.defaultCore.unavailableReason == null, "Conflict hid the bundled core");
         ParticleSettings missing = new ParticleSettings(caps, saved.snapshot());
         check("Library could not load".equals(missing.core.unavailableReason), "Lost error reason");
-        check("mock_enum".equals(missing.payload(false).get("core").getAsString()),
+        check("mock_enum".equals(missing.payload().get("core").getAsString()),
                 "Silently switched away from missing core");
         wire.add("cores", new JsonArray());
         wire.remove("core_errors");
         caps = BackendCapabilities.parse(wire);
         ParticleSettings fresh = new ParticleSettings(caps, new JsonObject());
         check(caps.cores.isEmpty() && fresh.core.unavailableReason != null
-                && "baseline".equals(fresh.payload(false).get("core").getAsString()),
+                && "baseline".equals(fresh.payload().get("core").getAsString()),
                 "Empty installation lost the default selection");
         ParticleSettings empty = new ParticleSettings(caps, missing.snapshot());
         ParticleSettings restored = new ParticleSettings(BackendCapabilities.parse(original), empty.snapshot());
@@ -94,7 +94,7 @@ public final class ProtocolSmoke {
         check(actual.findModel("short_sighted", "eye_belief").available, "Unavailable model");
         ParticleSettings draft = new ParticleSettings(actual, new JsonObject());
         FilterCore first = draft.core;
-        check("baseline".equals(first.id) && draft.payload(false).getAsJsonObject("cores").size() == 0,
+        check("baseline".equals(first.id) && draft.payload().getAsJsonObject("cores").size() == 0,
                 "Initial defaults must not be explicit");
         Field pilot = field(first, "pilot_particles"), last = field(first, "final_particles");
         check(pilot.dynamic && last.dynamic && draft.value(first, pilot) == null, "Initial Auto");
@@ -104,7 +104,13 @@ public final class ProtocolSmoke {
         check(BUDGET.number("0") == null && BUDGET.number("NaN") == null
                 && field(first, "min_gamma").number("0") == null && last.number("255") == null,
                 "Numeric bounds");
-        draft.mode = "fixed";
+        check(first.fields.stream().allMatch(f -> f.advanced), "Missing advanced flag");
+        check(!THREADS.advanced && !SEED.advanced && !BUDGET.advanced
+                && !RUNS.advanced && !ANCESTORS.advanced, "Advanced common setting");
+        draft.setPaused(true);
+        check(!draft.paused(), "Single mode accepted pause");
+        draft.setMode("fixed");
+        draft.setPaused(true);
         draft.set(null, BUDGET, BUDGET.number("0.51"));
         draft.set(null, SEED, SEED.number("0"));
         draft.set(null, ANCESTORS, ANCESTORS.number("91"));
@@ -115,7 +121,7 @@ public final class ProtocolSmoke {
         draft.set(first, pilot, null);
         draft.set(first, last, new JsonPrimitive(3000));
         JsonObject output = new JsonObject();
-        output.add("model", draft.payload(true));
+        output.add("model", draft.payload());
         output.add("preview", draft.preview());
         JsonObject preview = draft.preview().getAsJsonObject("overrides");
         check(preview.size() == 1 && preview.get("multi_steps").getAsInt() == 3,
@@ -140,7 +146,10 @@ public final class ProtocolSmoke {
                 + "\"default\":\"a\",\"options\":[{\"id\":\"a\",\"label\":\"First\"},"
                 + "{\"id\":\"b\",\"label\":\"Second\"}]}]}"));
         BackendCapabilities caps = BackendCapabilities.parse(wire);
-        ParticleSettings loaded = new ParticleSettings(caps, draft.snapshot());
+        check(!draft.snapshot().has("paused") && !new ParticleSettings(caps, draft.snapshot()).paused(),
+                "Pause leaked into persistent settings");
+        ParticleSettings loaded = draft.copy(caps);
+        check(loaded.paused(), "Core reload lost pause");
         FilterCore newer = loaded.core;
         check("next".equals(newer.version), "Wrong version");
         check(loaded.value(newer, field(newer, "pilot_rounds")).getAsInt() == 8, "Stale default");
@@ -149,17 +158,18 @@ public final class ProtocolSmoke {
         Field auto = field(newer, "pilot_particles");
         check(loaded.inherited(newer, auto) && loaded.lastManual(newer, auto).getAsInt() == 333,
                 "Auto or remembered manual choice lost");
-        JsonObject restored = loaded.payload(false).getAsJsonObject("cores").getAsJsonObject(first.id);
+        JsonObject restored = loaded.payload().getAsJsonObject("cores").getAsJsonObject(first.id);
         check(restored.size() == 2 && restored.get("multi_steps").getAsInt() == 3
                 && restored.get("final_particles").getAsInt() == 3000,
                 "Changed types, removed fields or Auto leaked into overrides");
         loaded.core = caps.findCore("mock_enum");
         Field strategy = field(loaded.core, "strategy");
+        check(!strategy.advanced, "Legacy field marked advanced");
         check(strategy.valid(new JsonPrimitive("b")) && !strategy.valid(new JsonPrimitive("Second")),
                 "Enum must use its stable ID");
         loaded.set(loaded.core, strategy, new JsonPrimitive("b"));
         unavailableCore(wire, loaded);
-        JsonObject model = loaded.payload(true);
+        JsonObject model = loaded.payload();
         check("mock_enum".equals(model.get("core").getAsString())
                 && "b".equals(model.getAsJsonObject("cores").getAsJsonObject("mock_enum")
                 .get("strategy").getAsString()), "Independent settings");
@@ -169,13 +179,24 @@ public final class ProtocolSmoke {
                 && model.get("max_mean_seconds").getAsDouble() == .51
                 && model.get("seed").getAsInt() == 0 && model.get("thread_count").getAsInt() == 2
                 && model.get("paused").getAsBoolean(), "Settings lost on core switch");
-        loaded.resetCore();
+        ParticleSettings subpage = loaded.copy(caps);
+        subpage.setMode("continuous");
+        check(subpage.paused(), "Switching between repeating modes lost pause");
+        subpage.setMode("single");
+        subpage.setMode("fixed");
+        check(!subpage.paused() && loaded.paused(), "Single mode or draft isolation failed");
+        subpage.resetCore();
+        check(subpage.payload().getAsJsonObject("cores").has(first.id)
+                && !subpage.payload().getAsJsonObject("cores").has("mock_enum")
+                && subpage.value(null, SEED).getAsInt() == 0, "Core reset affected another page");
         loaded.resetModel();
-        check(loaded.payload(false).getAsJsonObject("cores").has(first.id)
-                && loaded.core.id.equals("mock_enum") && loaded.value(null, SEED).getAsInt() == 0,
-                "Reset affected another page");
-        loaded.resetShared();
-        check(loaded.payload(false).get("thread_count").getAsInt() == 0, "Auto threads frozen");
+        JsonObject reset = loaded.payload();
+        check(reset.getAsJsonObject("cores").equals(model.getAsJsonObject("cores"))
+                && loaded.core.id.equals("mock_enum"), "Model reset affected a core");
+        check(!loaded.paused() && "single".equals(loaded.mode())
+                && reset.get("thread_count").getAsInt() == 0 && reset.get("seed").equals(SEED.initial)
+                && reset.get(BUDGET.key).equals(BUDGET.initial) && reset.get(RUNS.key).equals(RUNS.initial)
+                && reset.get(ANCESTORS.key).equals(ANCESTORS.initial), "Model reset missed settings");
         System.out.print(output);
     }
 }

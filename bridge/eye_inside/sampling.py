@@ -19,16 +19,17 @@ class Batch:
     def __init__(self, env, core, settings, error=None):
         self.core = core
         self.observation = env.get_observation()
+        # Hints must not reveal whether a hidden Five Way attempt succeeded.
+        doors = env._door_frontiers()
         self.rooms = env.get_observed_ancestry_hash()
-        self.frontiers = set(env.get_action_frontiers_ancestry_hash().values())
+        self.rooms.update(doors)
+        self.frontiers = set(doors.values())
         self.stats = PosteriorStatistics()
         self.random = random.Random(settings.seed)
         self.last = {}
         self.error = error
 
     def door_probabilities(self, probabilities):
-        # Synthetic NONE nodes can be hidden. They have no physical entrance
-        # in the game. Aggregate only real action frontiers, within each run.
         nodes = self.observation["nodes"]
         if len(probabilities) != len(nodes):
             raise ValueError("Particle filter returned the wrong number of nodes")

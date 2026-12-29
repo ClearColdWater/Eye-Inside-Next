@@ -71,11 +71,55 @@ class StatisticsTests(unittest.TestCase):
         self.assertAlmostEqual(s.evidence_ess, 1 / (rv + math.fsum(1/n for *_, n in samples)/count))
         self.assertAlmostEqual(s.log_mean_evidence, math.log(mean_z) - 40000)
 
+    def test_hidden_five_way_none_retains_its_door_estimate(self):
+        # North-facing, with only the straight exit and a hidden upper right
+        # attempt. The latter failed to place a room, but a player cannot tell.
+        env = ShortSightedEnvironment(generate_stronghold(16, -23, 15))
+        env.step(42000000294)
+        hidden = 494826422153510928
+        straight = 494826422153510924
+        self.assertEqual(env.get_action_frontiers_ancestry_hash(), {straight: 2})
+        with self.assertRaises(ValueError):
+            env.step(hidden)
+        batch = Batch(env, None, Settings("baseline"))
+        for p in (.25, .75):
+            batch.stats.add(run(0, 0), batch.door_probabilities([1, 1, 1-p, p]))
+        forward = batch.stats.estimate(("forward", str(hidden)))
+        self.assertAlmostEqual(forward.mean, .5)
+        self.assertAlmostEqual(forward.standard_error, .25)
+        self.assertGreater(forward.ess_per_run, 0)
+        self.assertEqual(batch.stats.estimate(("back", str(straight))), forward)
+        self.assertAlmostEqual(batch.stats.estimate(("forward", "42000000294")).mean, 1.)
+        # Revealing NONE through the benchmark API removes the hidden frontier.
+        env.step_index(3)
+        self.assertNotIn(hidden, Batch(env, None, Settings("baseline")).rooms)
+
+    def test_hidden_five_way_slots_use_generation_order(self):
+        # Each seed has a hidden failed attempt at the indicated slot, even
+        # when earlier slots were never attempted. The game reorders its tree.
+        for direction, seeds in ((0, (-66102107, 220, 90887161, 16)),
+                                 (3, (-51854893, -90169687, -48570431, -71370480))):
+            for slot, seed in enumerate(seeds, 1):
+                with self.subTest(direction=direction, slot=slot):
+                    env = ShortSightedEnvironment(generate_stronghold(seed, -23, 15))
+                    env.step(42000000294)
+                    batch = Batch(env, None, Settings("baseline"))
+                    self.assertEqual(batch.observation["starter_direction"], direction)
+                    nodes = batch.observation["nodes"]
+                    child = nodes[1]["children"][slot]
+                    self.assertGreaterEqual(child, 0)
+                    self.assertEqual(nodes[child]["outcome_likelihood"], [1] * 16)
+                    h = 494826422153510924 + slot
+                    self.assertNotIn(h, env.get_observed_ancestry_hash())
+                    self.assertEqual(batch.rooms[h], child)
+                    self.assertIn(child, batch.frontiers)
+
     def test_backtrack_aggregates_real_siblings_before_measuring_uncertainty(self):
         env = ShortSightedEnvironment(generate_stronghold(-1, -23, 15))
         env.step(42000000294)
         batch = Batch(env, None, Settings("baseline"))
-        # Node 4 is an absent child. Its posterior mass must not be assigned
+        self.assertNotIn(494826422153510926, batch.rooms)
+        # Node 4 is visibly absent. Its posterior mass must not be assigned
         # to any game door. Siblings 3 and 5 are perfectly anticorrelated.
         s = batch.stats
         for probs in ([1, 1, .2, .4, .1, .3], [1, 1, .2, .1, .1, .6]):

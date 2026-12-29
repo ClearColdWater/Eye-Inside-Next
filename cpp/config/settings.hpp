@@ -27,7 +27,13 @@ struct Field {
     bool exclusive_min = false;
     const char* auto_description = nullptr;
     const char* requires_positive = nullptr;
+    bool advanced = false;
 };
+
+inline Field advanced(Field field) {
+    field.advanced = true;
+    return field;
+}
 
 template<class Enum>
 struct Choice {
@@ -54,6 +60,7 @@ class Settings {
         spec["group"] = group_;
         spec["subgroup"] = subgroup_;
         spec["auto"] = field.auto_description != nullptr;
+        if (field.advanced) spec["advanced"] = true;
         if (field.auto_description) spec["auto_description"] = field.auto_description;
         if (field.requires_positive) spec["requires_positive"] = field.requires_positive;
         return spec;

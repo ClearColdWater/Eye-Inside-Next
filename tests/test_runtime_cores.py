@@ -58,6 +58,7 @@ class RuntimeCoresTests(unittest.TestCase):
             "default": dict(fields=[dict(field, default=False)]),
             "enum": dict(fields=[dict(field, type="enum", options=[])]),
             "nonfinite": dict(fields=[dict(field, meta=float("inf"))]),
+            "advanced": dict(fields=[dict(field, advanced="false")]),
             "malformed": dict(fields=[None]),
         }
         for key, changes in {"healthy": {}, **broken}.items():

@@ -318,7 +318,7 @@ def main():
     if (output / "runtime/python").exists():
         raise SystemExit("Refusing to overwrite an installed release. Use --package-core or a development instance.")
     build_environment(bench, backend, common, args.force)
-    write_json(backend / "bundled.json", CORES)
+    write_json(backend / "bundled.json", dict(CORES, version=RELEASE["product"]["version"]))
     for spec in specs:
         build_core(spec, bench, output, common, args.force)
     for source in (ROOT / "bridge").rglob("*.py"):

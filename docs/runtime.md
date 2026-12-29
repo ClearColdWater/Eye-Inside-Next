@@ -14,7 +14,7 @@ The following lines show a request, a successful reply, and an example error rep
 
 ```jsonl
 {"cmd":"hello","params":{"protocol":2,"modVersion":"1.0.0"}}
-{"ok":true,"result":{"protocol":2,"backendVersion":"1.0.0"}}
+{"ok":true,"result":{"protocol":2,"backendVersion":"1.0.0-rc.2"}}
 {"ok":false,"error":{"code":"bad_request","message":"Invalid repetition mode"}}
 ```
 
@@ -57,7 +57,9 @@ Each run is an independent Bootstrap run, including all pilot rounds and the fin
 
 For run `j`, let `Z_j` be the marginal likelihood estimate, `N_j` the final target count, and `K_j` the actual population after final resampling. The bridge follows the benchmark's `populationLogMass` convention. Without final resampling, the particles have normalized weights and total posterior mass `Z_j`. With final resampling, the particles have equal weights and total mass `Z_j K_j/N_j`. A run with `K_j = 0` may still have nonzero evidence.
 
-For each run, the bridge aggregates the probabilities of reachable physical frontiers into door probabilities before estimating error across runs. A forward door includes reachable frontiers in its subtree. The way back combines sibling branches along the parent chain. This preserves covariance between branches. Synthetic nodes without a physical entrance contribute to no door. The bridge does not renormalize door probabilities to sum to one.
+For each run, the bridge combines frontier probabilities before estimating error across runs. A forward door includes the frontiers in its subtree. The way back combines sibling branches along the parent chain. This preserves covariance between branches. The bridge does not renormalize door probabilities to sum to one.
+
+A hidden Five Way exit keeps its label and contributes to both forward and backtrack estimates even if no room generated behind the wall. Its hash uses the original child slot. Only real rooms can be visited by hash. Visibly absent exits and unattempted slots have no label and contribute no probability.
 
 Let `R` be the number of completed runs. For a given statistic, `D_j` and `A_j` are its conditional denominator and first-moment numerator, each multiplied by the run's posterior mass. For a door, the conditional denominator is one and the numerator is the conditional door probability. The calculation scales by the largest log mass and accumulates residuals with a weighted Welford update.
 

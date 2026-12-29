@@ -22,7 +22,7 @@ def dispatch(session, raw):
     if cmd == "hello":
         if params.get("protocol") != PROTOCOL:
             raise RequestError("unsupported_protocol", f"Expected protocol {PROTOCOL}")
-        return {"protocol": PROTOCOL, "backendVersion": "1.0.0"}
+        return {"protocol": PROTOCOL, "backendVersion": session.catalog.version}
     if cmd == "ping":
         return {"pong": True}
     if cmd == "shutdown":

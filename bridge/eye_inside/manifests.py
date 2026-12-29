@@ -42,7 +42,7 @@ def _check_fields(fields):
         for attr in ("group", "subgroup", "description", "auto_description", "requires_positive"):
             if attr in spec and not isinstance(spec[attr], str):
                 raise ValueError(f"Invalid {attr} for {key}")
-        for attr in ("auto", "exclusive_min"):
+        for attr in ("auto", "exclusive_min", "advanced"):
             if attr in spec and type(spec[attr]) is not bool:
                 raise ValueError(f"Invalid {attr} for {key}")
         for attr in ("min", "max"):
@@ -128,6 +128,7 @@ class Catalog:
     default: str = DEFAULT_CORE
     cores: dict[str, Core] = field(default_factory=dict)
     errors: dict[str, str] = field(default_factory=dict)
+    version: str = "unknown"
 
     def _add(self, directory):
         try:
@@ -180,6 +181,8 @@ class Catalog:
             if config.get("default") not in reserved or len(reserved) != len(set(reserved)):
                 raise ValueError("Invalid default or duplicate bundled core IDs")
             result.default = config["default"]
+            if isinstance(config.get("version"), str):
+                result.version = config["version"]
         except (OSError, ValueError, RuntimeError) as exc:
             result.errors["bundled.json"] = str(exc)
             reserved = [DEFAULT_CORE, "astra-persistent-v58"]

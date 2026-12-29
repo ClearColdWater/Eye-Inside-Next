@@ -5,6 +5,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 import unittest
 
 import eye_inside
@@ -73,6 +74,9 @@ class BridgeTests(unittest.TestCase):
         self.ok = self.wire.ok
         hello = self.ok("hello", protocol=2, modVersion="test")
         self.assertEqual(hello["protocol"], 2)
+        release = Path(__file__).resolve().parents[1] / "release.toml"
+        product = tomllib.loads(release.read_text(encoding="utf-8"))["product"]
+        self.assertEqual(hello["backendVersion"], product["version"])
 
     def configure(self, **values):
         return self.ok("configure", config={"model": values})

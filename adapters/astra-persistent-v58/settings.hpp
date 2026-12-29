@@ -23,14 +23,14 @@ inline void register_settings(Settings& settings,
     p.particles = static_cast<uint32_t>(std::clamp<double>(target, 256, max_particle_count));
 
     settings.group("General Settings", "Particle Allocation & Resampling");
-    settings.add(p, &P::particles, {"final_particles", "Final Round Particles",
+    settings.add(p, &P::particles, advanced({"final_particles", "Final Round Particles",
         "Target for the final round. With 25 or more observed nodes, one pilot runs first "
         "with one sixth of this count, rounded down and limited to 640–1700 particles.",
         256, max_particle_count, false,
-        "Auto scales with the time budget and observed node count, with a minimum of 256."});
-    settings.add(p, &P::threshold, {"resample_threshold", "ESS Ratio Threshold",
+        "Auto scales with the time budget and observed node count, with a minimum of 256."}));
+    settings.add(p, &P::threshold, advanced({"resample_threshold", "ESS Ratio Threshold",
         "Resample when ESS divided by the current particle count drops below this value. "
-        "Set to 0 to disable intermediate resampling.", 0});
+        "Set to 0 to disable intermediate resampling.", 0}));
 
     if (submission) submission->parameters = p;
 }

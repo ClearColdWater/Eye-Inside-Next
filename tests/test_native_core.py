@@ -17,6 +17,8 @@ class NativeCoreTests(unittest.TestCase):
 
     def test_schema_distinguishes_auto_from_fixed_defaults(self):
         fields = {f["key"]: f for f in self.sampler.core.fields}
+        self.assertEqual(len(fields), 9)
+        self.assertTrue(all(f["advanced"] is True for f in fields.values()))
         self.assertEqual({k for k, f in fields.items() if f["auto"]},
                          {"pilot_particles", "final_particles"})
         self.assertEqual(fields["multi_steps"]["subgroup"], "Bootstrap")

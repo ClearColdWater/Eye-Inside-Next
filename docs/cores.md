@@ -66,8 +66,8 @@ inline void register_settings(Settings& fields,
     P defaults;
     auto& p = submission ? submission->parameters : defaults;
     fields.group("General Settings", "Bootstrap");
-    fields.add(p, &P::multiSteps, {"multi_steps", "Max Steps per Batch",
-        "Maximum generation steps before the next check.", 1, 2147483647});
+    fields.add(p, &P::multiSteps, advanced({"multi_steps", "Max Steps per Batch",
+        "Maximum generation steps before the next check.", 1, 2147483647}));
     fields.add(p, &P::finalResample, {"final_resample", "Resample at Round End",
         "Resample at the end of each round."});
 }
@@ -75,6 +75,8 @@ inline void register_settings(Settings& fields,
 ```
 
 `Settings::add` infers integer, floating-point, Boolean, and enum types from member pointers. Fixed defaults come from the C++ members at registration time. If there is no member to bind directly, register a local configuration struct and pass the resolved values to the submission's setter. Give enum choices stable string IDs, for example `{{"one", "Normal", Scale::One}, {"two", "Double", Scale::Two}}`.
+
+Wrap a field in `advanced({...})` to set `"advanced": true` in the manifest. The game adds a gold `*` before its label and a warning at the top of its tooltip. The optional Boolean defaults to `false`. It only affects presentation. Both bundled cores mark all their fields as advanced.
 
 For a numeric **Auto** field, compute its value from `env` and explain the rule in `Field.auto_description`. The core recomputes it for each run unless the user supplies an override. Preview uses the current node count, budget, threads, and fixed fields. Before the player enters a stronghold, preview assumes 16 nodes. Manual overrides for dynamic fields take effect during sampling. Switching back to Auto preserves the last manual input for later editing. Use `requires_positive` to enable a dependent field only when a specified numeric field is positive.
 

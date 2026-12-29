@@ -40,11 +40,17 @@ On supported x64 systems you can also switch to **StrongholdTrainer Native**. Ap
 | **Baseline Settings...** | Opens settings for the selected core. The label changes with the core. A core can sample even if it registers no settings. |
 | **Mean Time Budget (s)** | Sets the target mean duration of a complete run, including all pilot rounds. Positive fractions are allowed. Actual time depends on the observation, threads, and core. |
 | **Repetition Mode** | **Single** runs once and exposes **Min. Unique Ancestors**. Set the threshold to zero to disable it. **Fixed** counts the first run toward the requested total. **Continuous** keeps sampling. All cores share the budget, mode, repeat count, and threshold. |
-| **Shared Settings...** | Sets the thread count and sampling seed. **Auto** uses the runtime's hardware thread count. The sampling seed is independent of the Minecraft world seed. |
+| **Sampling** | In **Fixed** and **Continuous** modes, switch between **Active** and **Paused**. Pausing lets the current run finish. Each new observation still gets one run. Resume to keep accumulating results. |
+| **Threads** | **Auto** uses the runtime's hardware thread count. Choose **Manual** to set your own limit. |
+| **Sampler Seed** | Sets the seed for the first run, independently of the Minecraft world seed. |
 
-On a subpage, **Done** updates the draft. On the outermost page, **Done** saves the settings and applies them to the current observation. **Cancel** discards changes on the current page. **Reset to Defaults** resets only that page. Scroll with the mouse wheel or Page Up and Page Down.
+A gold `*` marks an advanced setting. Hover over it for details. **Do not change unless you know what you are doing.**
 
-**Pause Sampling** lets the current run finish, then pauses additional runs. A new observation still triggers one run while sampling is paused. **Resume Sampling** continues accumulating results. Changing the core, its active parameters, the budget, the thread count, or the seed resets statistics for the current observation. Switching from Single to repeated sampling can reuse the first run. Switching back to Single starts a fresh independent run.
+**Done** on the core page updates the draft. **Done** on the model page applies it. **Cancel** or **Esc** discards edits on the current page. **Reset to Defaults** on the model page resets all sampling controls, including Threads and Sampler Seed, and keeps the selected core and its settings. On the core page it resets only that core. Scroll with the mouse wheel or Page Up and Page Down.
+
+Pausing carries over when you switch cores or worlds. Switching to **Single**, resetting the model settings, or restarting the game clears the pause.
+
+Changing the core, its active parameters, the budget, the thread count, or the seed resets statistics for the current observation. Switching from Single to repeated sampling can reuse the first run. Switching back to Single starts a fresh independent run.
 
 Under **Hints Settings... → Eye Belief Details...**, you can independently toggle standard errors, effective sample size (ESS) for each door, evidence-equivalent ESS, and **Sampling Details**. Repeated modes display the pooled estimate and uncertainty. Both ESS measures are informational. See [Runtime statistics](runtime.md#estimators) for the formulas. **Sampling Details** shows the particle target for each round of the last completed run, the final surviving population, the seeds used, and the thread count. Only Single displays ancestor counts.
 
