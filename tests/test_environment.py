@@ -2,6 +2,7 @@ import json
 import unittest
 
 from eye_inside import ShortSightedEnvironment, generate_stronghold
+from eye_inside.floor_map import short_sighted_map
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -47,6 +48,40 @@ class EnvironmentTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.env.step(key)
         self.assertEqual(self.env.get_observation(), original)
+
+    def test_map_does_not_disclose_hidden_exit_placement(self):
+        slot = "494826422153510928"
+        for seed, real in ((16, False), (-1, True)):
+            env = ShortSightedEnvironment(generate_stronghold(seed, -23, 15))
+            self.assertEqual(short_sighted_map(env)["42"], "visited")
+            self.assertNotIn(slot, short_sighted_map(env))
+            env.step(42000000294)
+            self.assertEqual(int(slot) in env.get_action_frontiers_ancestry_hash(), real)
+            self.assertEqual(short_sighted_map(env)[slot], "hidden")
+            if real:
+                env.step(int(slot))
+                self.assertEqual(short_sighted_map(env)[slot], "visited")
+
+    def test_map_limits_narrow_door_disclosure(self):
+        seen = set()
+        for seed in range(40):
+            env = ShortSightedEnvironment(generate_stronghold(seed, -23, 15))
+            for _ in range(20):
+                frontier = env.get_action_frontiers_ancestry_hash()
+                if not frontier or env.done():
+                    break
+                view = short_sighted_map(env)
+                nodes = env.get_observation()["nodes"]
+                for key, i in frontier.items():
+                    mask = nodes[i]["outcome_likelihood"]
+                    if sum(mask) in (2, 6):
+                        expected = "library" if sum(mask) == 2 else "obscured"
+                        self.assertEqual(view[str(key)], expected)
+                        seen.add(expected)
+                if len(seen) == 2:
+                    return
+                env.step(next(iter(frontier)))
+        self.fail(f"Missing narrow door cases, found {seen}")
         self.assertEqual(self.env.get_elapsed_time(), 0)
 
     def test_full_signed_seed_range_and_path_to_portal(self):

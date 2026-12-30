@@ -69,8 +69,12 @@ public final class SessionSmoke {
 
         // Seed 16 attempts a hidden upper right exit (slot 4) but generates
         // no room. It still has a forecast, also seen from the straight exit.
-        session.begin(16, -23, 15, config(draft, false));
-        session.step(Collections.singletonList(FIRST_ROOM));
+        var initial = session.begin(16, -23, 15, config(draft, false));
+        check(initial.mapView.get(42L) == EyeInsideSession.Disclosure.VISITED, "Missing starter");
+        var next = session.step(Collections.singletonList(FIRST_ROOM));
+        check(next.mapView.get(494826422153510928L) == EyeInsideSession.Disclosure.HIDDEN,
+                "Failed placement must look like an unknown room");
+        check(session.poll().mapView.isEmpty(), "Poll should not retransmit map geometry");
         BeliefDigest crossing = await(session, 0);
         BeliefDigest.Estimate hidden = crossing.forward(494826422153510928L);
         check(hidden != null && hidden.probability > 0 && hidden.standardError != null,

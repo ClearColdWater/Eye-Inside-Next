@@ -65,8 +65,11 @@ def main():
         jar = Path(shutil.copyfile(jar, Path(classes) / jar.name))
         subprocess.run(["javac", "--release", "17", "-Xlint:-options", "-encoding", "UTF-8", "-classpath", jar,
                         "-d", classes, *sources, ROOT / "tests/java/ProtocolSmoke.java",
-                        ROOT / "tests/java/SessionSmoke.java"], check=True)
+                        ROOT / "tests/java/SessionSmoke.java",
+                        JAVA.parent / "map/FloorPlan.java", JAVA.parent / "map/RoomSymbols.java",
+                        ROOT / "tests/java/FloorPlanSmoke.java"], check=True)
         java = ["java", "-classpath", classes + os.pathsep + str(jar)]
+        subprocess.run([*java, "io.github.mjtb49.strongholdtrainer.map.FloorPlanSmoke"], check=True)
         session = Session()
         try:
             fixture = {"caps": session.capabilities(), "digest": snapshot(session)}

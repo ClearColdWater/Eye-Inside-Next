@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from ._environment import ShortSightedEnvironment, generate_stronghold, hardware_threads
 from .cores import Sampler
+from .floor_map import MAP_VIEWS
 from .manifests import Catalog
 from .sampling import Scheduler
 from .settings import Settings, check_id, integer
@@ -72,7 +73,14 @@ class Session:
         self.world = world
         self.history = []
         self._update(settings, reset=True)
-        return {**self.selection, **self.scheduler.poll()}
+        return {**self.selection, **self._observation_update()}
+
+    def _observation_update(self):
+        result = self.scheduler.poll()
+        view = MAP_VIEWS.get(self.selection["environment"])
+        if view is not None:
+            result["map_view"] = view(self.env)
+        return result
 
     def step(self, params):
         if self.env is None:
@@ -95,7 +103,7 @@ class Session:
             raise
         self.history.extend(actions)
         self._update(self.settings, reset=True)
-        return self.scheduler.poll()
+        return self._observation_update()
 
     def preview(self, params):
         key = check_id(params.get("core", self.settings.core))

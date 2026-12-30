@@ -51,6 +51,20 @@ This configuration sets shared options and a manual pilot round count for the `b
 
 When the world, observation, core, or sampling parameters change, the scheduler discards old statistics and terminates obsolete native work. Java also checks the session and sampling generation on each reply. Revisiting a room can reuse existing results. Sampling stops when the player reaches the portal, leaves the stronghold, switches to Native, or exits the world. On reconnect, the mod restores the path with `begin` and a batch `step`.
 
+## Map visibility
+
+Protocol 2 adds an optional `map_view` object to successful `begin` and `step` replies. It is the complete set of display permissions for this observation, keyed by unsigned decimal ancestry hash. The bridge creates it independently of the sampler. A pending or failed estimate leaves the floor plan available. Polls only update sampling state.
+
+| Value | Display permission |
+| --- | --- |
+| `visited` | Entered in the environment, including inferred ancestors. The client tracks physical visits separately. |
+| `known` | The observed room type determines its footprint. |
+| `library` | The footprint is known. Hide the height variant and upper chest. |
+| `obscured` | Show a uniform 5 × 5 threshold behind a narrow door. |
+| `hidden` | Show a white 5 × 5 threshold even if placement failed. Use the original attempted child slot. |
+
+The Java projection applies these permissions before computing bounds, overlaps, hover targets and labels. In Exploration and Fog, only visited rooms supply elevations or stair markers. Frontier previews use a five-block vertical span anchored to the public threshold. Stair and Five Way markings use only the confirmed room’s local geometry and orientation. Door markers never compare floor heights. Native marks entered rooms only. Full mode uses the local generator layout. To add an environment, register its disclosure function in `bridge/eye_inside/floor_map.py` and define the events it accepts. Short Sighted accepts room entries only. No map data goes to sampling workers.
+
 ## Estimators
 
 Each run is an independent Bootstrap run, including all pilot rounds and the final round scheduled by the core. The first run uses the configured sampling seed. Later runs draw their own seeds from a stream initialized with that seed. The bridge updates statistics online, so memory usage scales with the number of statistics it tracks.

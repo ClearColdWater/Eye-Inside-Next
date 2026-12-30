@@ -26,6 +26,36 @@ Open **Hints Settings...** to choose what you see.
 
 For a blind attempt, turn **Hints** off. To practice reading the estimates without seeing the answer, leave hints on and turn **Ground Truth** off.
 
+## Read the floor map
+
+Enable **Hints** and enter a stronghold. Change the keys under **Controls → Stronghold Map**.
+
+| Control | Action |
+| --- | --- |
+| N | Toggle the minimap. By default, the minimap rotates with you, covers 48 × 48 blocks and takes up 35% of the screen height. |
+| Hold K | Expand to 70% of screen height and 96 × 96 blocks at the same scale with the default layout. Release to restore the previous HUD. |
+| M | Open or close the full-screen map, even if the minimap is hidden. The game and both timers keep running during a run. Esc also closes the map. |
+| Drag / scroll | Pan / zoom around the pointer. Double-click empty space to center on the player. **Fit** frames the visible layout. |
+| Shift + scroll or − / + | Change height. **Follow Y** tracks the current room's floor. **Slice** hides rooms outside the selected height. |
+| Hover | Point at a control, arrow, number or room for details. Exit estimates include standard error and ESS when available. |
+
+The top-left button cycles through **Exploration**, **Fog** and **Full** on both maps. Exploration remembers rooms and neighbors disclosed by the environment. Fog keeps only the current room and its immediate neighbors. **Full reveals the whole stronghold and portal even when Ground Truth is off.** Resetting or entering another stronghold clears the trail and returns to Exploration.
+
+Open **Legend** on the large map to see examples of the symbols on both maps.
+
+- The yellow arrow points where you face. The red arrow on the rotating minimap points north. The thin pink line traces your path.
+- Stair marks widen uphill. Straight and spiral stairs both use straight bars, orange at the wide high end and cyan at the narrow low end. In a Five Way, the orange flight climbs from the entrance to the bridge. The cyan flight descends in front of the bridge, then dashed edges show the passage underneath. The markings follow the room when the map rotates.
+- White numbers show values for exits here, including the way back. Cyan numbers show unexplored branches. In Eye Inside, 0.30 means 30%. Native shows local model weights. Numbers shrink or shift to fit, regardless of their value.
+- A green underline marks the predicted exit. A blue line above the number marks the correct exit. Each also has a matching bar at the door.
+
+Orange marks the start and purple marks the portal room. A white patch marks a possible hidden passage. Short Sighted learns from room entries, so opening a door or mining a wall alone leaves the map unchanged. A failed hidden exit can keep its probability for the entire run. Rooms inferred through **Allow Wormholes** have a lavender outline. Native uses your visit history and local model choices.
+
+Use **Map Settings → Map Layers → Stair Markings** to show or hide the markings on both maps. Exploration and Fog mark confirmed rooms only. Door colors and probabilities are independent of elevation.
+
+**Layers** controls both maps independently of the 3D hints. With only Frontier Probability enabled, all frontier numbers are cyan, including exits in the current room. When both probability layers are enabled, a shared exit appears once in white. Type and depth labels yield space to probabilities.
+
+Open **Hints Settings → Map Settings → Edit Position & Size** to drag the map or resize it from the bottom-right corner. Esc saves the placement. **Reset Layout** restores the upper-right position, 15% down the screen, a side length of 35% of screen height and a 48-block span. You can also change rotation, opacity, text scale and visibility with F3.
+
 ## Compare predictions
 
 With **ML Pipeline** set to **Eye Inside**, wait for setup to finish and open **Model Settings...**. Try **Baseline** and **Astra Persistent v58** at the same junction. Switching cores keeps the exploration path and starts a new estimate. The two cores have independent settings.
