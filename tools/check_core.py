@@ -4,6 +4,8 @@ import argparse
 import json
 import math
 import sys
+import tempfile
+from pathlib import Path
 
 import build
 
@@ -34,7 +36,13 @@ def verify_package(core, spec):
     revision = "bin-" + build.digest(key, core.binary)[:24]
     if core.binary.parent.name != revision:
         raise SystemExit(f"Binary does not match its build: {core.binary}")
-    return verify_resources(source, core.binary.parent / "submission")
+    installed = core.binary.parent / "submission"
+    if spec.get("overlay"):
+        with tempfile.TemporaryDirectory(dir=build.BUILD) as temp:
+            staged = Path(temp) / "submission"
+            build.stage_submission(spec, staged)
+            return verify_resources(staged, installed)
+    return verify_resources(source, installed)
 
 
 def verify_preview(sampler, nodes, seconds):

@@ -17,6 +17,18 @@ class RegisteredCoreTests(unittest.TestCase):
             spec = build.read_specification(build.ADAPTERS / core / "core.toml")
             self.assertEqual(build.versioned_name(spec["name"], spec["version"]), expected)
 
+    def test_astra_patch_is_independent_of_git_line_endings(self):
+        spec = build.read_specification(build.ADAPTERS / "astra-persistent-v58/core.toml")
+        with tempfile.TemporaryDirectory(dir=build.BUILD) as tmp:
+            for mode in ("false", "true"):
+                dest = Path(tmp) / mode
+                with patch.dict("os.environ", GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf",
+                                GIT_CONFIG_VALUE_0=mode):
+                    build.stage_submission(spec, dest)
+                self.assertNotIn(b"\r", (dest / "reach.hpp").read_bytes())
+            verify_resources(Path(tmp) / "false", Path(tmp) / "true")
+        build.verify_archive(spec["submission"])
+
     def test_baseline_uses_its_versioned_archive(self):
         spec = build.read_specification(build.ADAPTERS / "baseline/core.toml")
         archive = build.ROOT / "submissions/baseline" / spec["version"] / "submission"

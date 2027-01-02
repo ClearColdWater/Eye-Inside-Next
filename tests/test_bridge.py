@@ -123,6 +123,78 @@ class BridgeTests(unittest.TestCase):
         self.ok("step", action_frontiers=[FIRST, second])
         self.assertEqual(longer, self.wire.settle())
 
+    def test_map_frontiers_are_separate_from_disclosure_and_door_totals(self):
+        self.ok("select_env", environment="far_sighted")
+        result = self.ok("begin", worldSeed=0, chunkX=-23, chunkZ=15, config={"model": FAST})
+        self.assertEqual(result["map_view"][FIRST], "known")
+        self.assertEqual(len(result["map_frontiers"]), 2)
+        self.assertNotIn(FIRST, result["map_frontiers"])
+        self.assertNotIn("494826422153510924", result["map_frontiers"])
+        self.assertIn(FIRST, self.wire.settle()["subtree_portal_prob"])
+
+    def test_four_segments_behind_one_door_have_one_frontier(self):
+        self.ok("select_env", environment="far_sighted")
+        self.ok("begin", worldSeed=13, chunkX=-23, chunkZ=15, config={"model": FAST})
+        result = self.ok("step", action_frontiers=[FIRST, "494826422153510924"])
+        # Trace the observed forward slots independently of the frontier API.
+        env = eye_inside.FarSightedEnvironment(generate_stronghold(13, -23, 15))
+        env.step_index(1)
+        env.step_index(2)
+        nodes = env.get_observation()["nodes"]
+        hashes = {i: str(h) for h, i in env.get_observed_ancestry_hash().items()}
+        branch = []
+        child = nodes[2]["children"][0]
+        while child >= 0:
+            branch.append(hashes[child])
+            child = nodes[child]["children"][0]
+        self.assertEqual(len(branch), 4)
+        self.assertTrue(set(branch) <= result["map_view"].keys())
+        self.assertEqual(set(branch).intersection(result["map_frontiers"]), {branch[-1]})
+        self.assertEqual(len(result["map_frontiers"]), 6)
+        self.assertEqual([result["map_view"][h] for h in branch], ["obscured"] * 3 + ["unresolved"])
+        digest = self.wire.settle()
+        totals = digest["subtree_portal_prob"]
+        sides = digest["side_branch_prob"]
+        self.assertFalse(set(sides).intersection(result["map_frontiers"]))
+        for parent, child in zip(branch, branch[1:]):
+            self.assertAlmostEqual(totals[parent], totals[child] + sides[parent])
+        self.assertAlmostEqual(sum(totals[h] for h in result["map_frontiers"]) + sum(sides.values()), 1.)
+
+    def test_event_replay_switch_and_rollback(self):
+        self.ok("select_env", environment="far_sighted")
+        self.ok("begin", worldSeed=871, chunkX=128, chunkZ=128, config={"model": FAST})
+        wood, empty = "494826422153510924", "494826422153510927"
+        enter = {"kind": "ENTER", "hash": FIRST}
+        broken = {"kind": "BREAK_HIDDEN_WALL", "hash": empty}
+        opening = {"kind": "OPEN", "hash": wood}
+        bad = self.wire.send("step", events=[enter, broken, broken])
+        self.assertEqual(bad["error"]["code"], "not_frontier")
+        before = self.ok("step", events=[enter])["map_view"]
+        self.assertEqual(before[empty], "hidden")
+        after = self.ok("step", events=[opening, broken, dict(opening, kind="CLOSE")])["map_view"]
+        self.assertNotIn(empty, after)
+        self.assertEqual(after[wood], "known")
+        self.assertNotIn(empty, self.wire.settle()["subtree_portal_prob"])
+        self.ok("select_env", environment="short_sighted")
+        self.ok("select_env", environment="far_sighted")
+        changed = self.ok("configure", config={"environment": {"WIDTH": 1}})["map_view"]
+        self.assertNotIn(empty, changed)
+        restored = self.ok("configure", config={"environment": {"WIDTH": 160}})["map_view"]
+        self.assertEqual(restored, after)
+
+    def test_hidden_attempt_is_not_a_room_entry(self):
+        self.ok("begin", worldSeed=1444, chunkX=-23, chunkZ=15, config={"model": FAST})
+        empty, room = "494826422153510926", "494826422153510928"
+        reply = self.wire.send("step", action_frontiers=[FIRST, empty])
+        self.assertEqual(reply["error"]["code"], "not_frontier")
+        # The failed replay must leave the player before the crossing.
+        view = self.ok("step", action_frontiers=[FIRST])["map_view"]
+        self.assertEqual(view[empty], "hidden")
+        self.assertEqual(view[room], "hidden")
+        view = self.ok("step", action_frontiers=[room])["map_view"]
+        self.assertEqual(view[empty], "hidden")
+        self.assertEqual(view[room], "visited")
+
     def test_paused_observations_fixed_continuous_live_configuration(self):
         self.begin(repetition_mode="continuous", paused=True, min_unique_ancestors=1000000)
         self.assertEqual(self.wire.settle()["runs"], 1)

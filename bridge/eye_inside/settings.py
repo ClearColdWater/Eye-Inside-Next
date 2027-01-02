@@ -75,8 +75,8 @@ class Settings:
     def update(self, config, available):
         if not isinstance(config, dict) or config.keys() - {"environment", "model"}:
             raise ValueError("Expected environment and/or model settings")
-        if config.get("environment", {}) != {}:
-            raise ValueError("Short Sighted has no configurable fields")
+        if not isinstance(config.get("environment", {}), dict):
+            raise ValueError("Expected environment settings")
         model = config.get("model", {})
         if not isinstance(model, dict):
             raise ValueError("Expected a model object")

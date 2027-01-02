@@ -14,6 +14,7 @@ name = "Astra Persistent v58"
 version = "v58"
 submission = "../../submissions/astra-persistent/v58/submission"
 settings = "settings.hpp"
+overlay = "../astra-far"
 ```
 
 ```powershell
@@ -24,6 +25,7 @@ python tools/check_core.py astra-persistent-v58
 
 - The `id` selects the core's saved settings. Use 1–64 lowercase ASCII letters, digits, underscores, dots, or hyphens. Start with a letter or digit. The `version` string appears in the UI. Changing code or resources also triggers a rebuild.
 - Archive each original under `submissions/<family>/<version>/submission/`. The builder checks registered archives, including [Baseline](../submissions/baseline/1.0.0/), against the `SHA256SUMS` file for that version. One-off `--submission` builds need no source inventory. Run `tools/check_core.py` with the same Python and compiler as the build to check the local installation in `build/.eye_inside_next/`.
+- The optional `overlay` directory contains a unified diff named `port.patch` and any extra top-level headers. Building an overlay requires Git. The builder applies it to a temporary copy after archive verification. Overlay changes invalidate the build cache. The package contains the resulting sources and resources. See the [Astra migration guide](astra-far.md).
 - Omit `settings` to use the submission without a game adapter. For a one-off build, pass `--submission` and `--id`. The `--bench-dir` option selects the shared `benchmark/`, `sampler/`, and `env/` sources, which default to the directories under `bench/`. Registered cores always use the submission specified in their own `core.toml`.
 - The builder switches `manifest.json` only after compilation and schema extraction succeed. Existing workers can keep using the previous `bin-*/` directory. **Reload** starts a new worker. Windows can lock loaded DLLs, so the builder keeps older versions on disk. Before cleaning up, exit the game and keep the entire version directory containing the file named by `binary` in the manifest.
 - Exit the game before rebuilding the shared environment extension or changing the Python ABI, protocol, or JAR. You can reload a replacement core in game if its interface stays compatible. Use `--force` if a custom dependency outside the submission and adapter header directories changes.
@@ -112,4 +114,4 @@ final = clamp(floor(base * T / 2), 256, UINT32_MAX - 4 * 65536)
 
 Below 25 nodes the core runs only the final round. At 25 nodes and above, it first runs a pilot with `clamp(floor(final / 6), 640, 1700)` particles. This formula uses the final target after any manual override. At low budgets the pilot can be larger than the final round. At 25 nodes, the targets are listed in pilot and final order. A budget of 0.1 s gives `[640, 550]`, 0.5 s gives `[640, 2750]`, and 0.51 s gives `[640, 2805]`. **Sampling Details** shows the actual round targets.
 
-The core adjusts steps per batch during sampling and always disables end-of-round resampling. The original v58 layout predictor supports up to 112 observed nodes. The game preserves its behavior of disabling this guidance above that limit.
+The core adjusts steps per batch during sampling and always disables end-of-round resampling. The [Astra far-sight port](astra-far.md) keeps the original observation IDs and builds a shared plan even above 112 nodes. When an ambiguous room has observed children, each particle resolves their coordinates after sampling that room. The original submission and its learned parameters remain archived unchanged.

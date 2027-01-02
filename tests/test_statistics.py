@@ -78,9 +78,8 @@ class StatisticsTests(unittest.TestCase):
         env.step(42000000294)
         hidden = 494826422153510928
         straight = 494826422153510924
-        self.assertEqual(env.get_action_frontiers_ancestry_hash(), {straight: 2})
-        with self.assertRaises(ValueError):
-            env.step(hidden)
+        self.assertEqual(env.get_action_frontiers_ancestry_hash(), {straight: 2, hidden: 3})
+        self.assertEqual(env.get_observed_ancestry_hash()[hidden], 3)
         batch = Batch(env, None, Settings("baseline"))
         for p in (.25, .75):
             batch.stats.add(run(0, 0), batch.door_probabilities([1, 1, 1-p, p]))
@@ -90,8 +89,9 @@ class StatisticsTests(unittest.TestCase):
         self.assertGreater(forward.ess_per_run, 0)
         self.assertEqual(batch.stats.estimate(("back", str(straight))), forward)
         self.assertAlmostEqual(batch.stats.estimate(("forward", "42000000294")).mean, 1.)
-        # Revealing NONE through the benchmark API removes the hidden frontier.
-        env.step_index(3)
+        # Confirmed NONE remains in the observation but has no door estimate.
+        env.step(hidden)
+        self.assertEqual(env.get_observed_ancestry_hash()[hidden], 3)
         self.assertNotIn(hidden, Batch(env, None, Settings("baseline")).rooms)
 
     def test_hidden_five_way_slots_use_generation_order(self):
@@ -110,7 +110,8 @@ class StatisticsTests(unittest.TestCase):
                     self.assertGreaterEqual(child, 0)
                     self.assertEqual(nodes[child]["outcome_likelihood"], [1] * 16)
                     h = 494826422153510924 + slot
-                    self.assertNotIn(h, env.get_observed_ancestry_hash())
+                    self.assertEqual(env.get_action_frontiers_ancestry_hash()[h], child)
+                    self.assertEqual(env.get_observed_ancestry_hash()[h], child)
                     self.assertEqual(batch.rooms[h], child)
                     self.assertIn(child, batch.frontiers)
 

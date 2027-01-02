@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "env/ShortSightedEnvironment.hpp"
+#include "env/FarSightedEnvironment.hpp"
 
 namespace {
 namespace py = pybind11;
@@ -37,74 +38,149 @@ py::dict get_piece(const Stronghold& stronghold, size_t index) {
     return result;
 }
 
-class Environment : public NativeEnvironment {
-    py::dict map_rooms(const std::vector<int>& indices, bool include_hidden = false) const {
+namespace sight = EyeInside::env::sight;
+using Far = EyeInside::env::FarSightedEnvironment<Stronghold>;
+using Kind = EyeInside::env::SightActionType;
+constexpr const char* action_names[]{"ENTER","PEEK","BREAK_HIDDEN_WALL"};
+
+sight::Settings thresholds(py::dict config) {
+    sight::Settings result;
+    for (auto [name,value] : config) {
+        auto key = name.cast<std::string>();
+        auto it = std::find(sight::names.begin(), sight::names.end(), key);
+        if (it == sight::names.end() || py::isinstance<py::bool_>(value) ||
+            !(py::isinstance<py::float_>(value) || py::isinstance<py::int_>(value)))
+            throw std::invalid_argument("Invalid sight setting: " + key);
+        result.values[it - sight::names.begin()] = value.cast<double>();
+    }
+    result.validate();
+    return result;
+}
+
+template<class Native>
+class Wrapped : public Native {
+    using Native::stronghold;
+    using Native::observed;
+    using Native::toObs;
+    using Native::toGt;
+    using Native::getActionFrontiersAncestryHash;
+public:
+    using Native::Native;
+
+    py::dict observed_hashes() const {
         namespace helpers = EyeInside::env::helpers;
         const auto& hashes = stronghold.getExtraInfo().ancestryHash;
         py::dict result;
-        for (int index : indices) {
-            if (!helpers::isSynthetic(index)) {
-                result[py::int_(hashes[index])] = toObs(index);
-            } else if (include_hidden) {
-                // An attempted Five Way side exit can be behind a wall even
-                // when placement failed. Use its original generation slot.
+        for (int index : observed) {
+            if (helpers::isSynthetic(index)) {
+                // Keep the original slot hash even after the action reveals NONE.
                 auto [parent_obs, slot] = helpers::decompose(index);
-                int parent = toGt(parent_obs);
-                if (helpers::isHidden(piece(parent), slot)) {
-                    auto hash = EyeBelief::utils::updateHash(hashes[parent], slot);
-                    result[py::int_(hash)] = toObs(index);
-                }
+                auto hash = EyeBelief::utils::updateHash(hashes[toGt(parent_obs)], slot);
+                result[py::int_(hash)] = toObs(index);
+            } else {
+                result[py::int_(hashes[index])] = toObs(index);
             }
         }
         return result;
     }
 
-public:
-    explicit Environment(const Stronghold& source) : NativeEnvironment(Stronghold(source)) {}
+    py::dict frontiers() {
+        // The benchmark assigns a hash to every attempt using its original slot.
+        const auto indices = this->getActionFrontiers();
+        const auto hashes = getActionFrontiersAncestryHash();
+        py::dict result;
+        for (size_t i = 0; i < indices.size(); ++i)
+            result[py::int_(hashes[i])] = indices[i];
+        return result;
+    }
 
-    py::dict frontiers() const { return map_rooms(observedFrontiers); }
-    py::dict rooms() const { return map_rooms(observed); }
-    py::dict door_frontiers() const { return map_rooms(observedFrontiers, true); }
+    double step_index(int index, const std::optional<std::string>& expected = {}) {
+        if constexpr (std::is_same_v<Native, Far>) {
+            for (auto action : this->getActions()) if (action.index == index) {
+                if (expected && *expected != action_names[int(action.type)])
+                    throw std::invalid_argument("Action kind does not match frontier");
+                return this->step(action);
+            }
+            throw std::invalid_argument("Not an action frontier");
+        } else return this->step(index);
+    }
 
     double step_by_hash(std::uint64_t hash) {
-        for (int index : observedFrontiers) {
-            if (!EyeInside::env::helpers::isSynthetic(index) &&
-                stronghold.getExtraInfo().ancestryHash[index] == hash)
-                return step(toObs(index));
-        }
-        throw std::invalid_argument("Room is not an action frontier");
+        const auto hashes = getActionFrontiersAncestryHash();
+        const auto match = std::find(hashes.begin(), hashes.end(), hash);
+        if (match == hashes.end()) throw std::invalid_argument("Hash is not an action frontier");
+        return step_index(this->getActionFrontiers()[match - hashes.begin()]);
     }
 };
+
+using Environment = Wrapped<NativeEnvironment>;
+using FarEnvironment = Wrapped<Far>;
+
+template<class T>
+void common(py::class_<T>& binding) {
+    binding.def("done", &T::done)
+        .def("get_elapsed_time", &T::getElapsedTime)
+        .def("get_visited", &T::getVisited)
+        .def("get_observed_frontiers", &T::getObservedFrontiers,
+             "Unentered leaves of the observation tree, excluding confirmed NONE.")
+        .def("get_observed_count", &T::getObservedCount)
+        .def("get_observed_ancestry_hash", &T::observed_hashes)
+        .def("get_action_frontiers_ancestry_hash", &T::frontiers)
+        .def("step", &T::step_by_hash, py::arg("ancestry_hash"))
+        .def("get_actions", &T::getActionFrontiers)
+        .def("get_action_costs", &T::getActionCosts)
+        .def("get_observation", [](const T& env) { return eye_inside::encode_observation(env.getObservation()); });
+}
 } // namespace
 
 PYBIND11_MODULE(_environment, m) {
-    m.doc() = "Vanilla stronghold generation and short-sighted observations.";
+    m.doc() = "Vanilla stronghold generation and short- and far-sighted observations.";
     m.def("hardware_threads", [] { return std::max(1u, std::thread::hardware_concurrency()); });
     py::class_<Stronghold>(m, "Stronghold")
         .def("__len__", [](const Stronghold& s) { return s.getPieces().size(); })
+        .def("_has_room", [](const Stronghold& s, std::uint64_t hash) {
+            const auto& hashes = s.getExtraInfo().ancestryHash;
+            return std::find(hashes.begin(), hashes.end(), hash) != hashes.end();
+        }, py::arg("ancestry_hash"), "Check a game room entry against the generated layout.")
         .def("get_piece", &get_piece, py::arg("index"),
              "Ground truth by generation index, with numeric benchmark enum values.");
     m.def("generate_stronghold", &generate_stronghold, py::arg("seed"),
           py::arg("chunk_x"), py::arg("chunk_z"), py::call_guard<py::gil_scoped_release>());
-    py::class_<Environment>(m, "ShortSightedEnvironment")
-        .def(py::init<const Stronghold&>(), py::arg("stronghold"))
-        .def("done", &Environment::done)
-        .def("get_elapsed_time", &Environment::getElapsedTime)
-        .def("get_visited", &Environment::getVisited)
-        .def("get_observed_count", &Environment::getObservedCount)
-        .def("get_observed_ancestry_hash", &Environment::rooms,
-             "Real observed rooms, including visited rooms, mapped to observation indices.")
-        .def("get_action_frontiers_ancestry_hash", &Environment::frontiers,
-             "Real unvisited rooms mapped to observation indices.")
-        .def("_door_frontiers", &Environment::door_frontiers,
-             "Frontiers for game hints, including unresolved hidden attempts without a room.")
-        .def("step", &Environment::step_by_hash, py::arg("ancestry_hash"),
-             "Visit a real frontier by hash and return the traversal cost.")
-        .def("get_actions", &Environment::getActions,
-             "Benchmark action indices, including attempted but absent rooms.")
-        .def("get_action_costs", &Environment::getActionCosts)
-        .def("step_index", &Environment::step, py::arg("index"))
-        .def("get_observation", [](const Environment& env) {
-            return eye_inside::encode_observation(env.getObservation());
-        });
+    py::class_<Environment> near(m, "ShortSightedEnvironment");
+    common(near);
+    near.def(py::init([](const Stronghold& world, bool stop) {
+            return std::make_unique<Environment>(Stronghold(world),stop);
+        }), py::arg("stronghold"), py::arg("stop_at_portal") = true)
+        .def("step_index", [](Environment& env, int i) { return env.step_index(i); }, py::arg("index"));
+    py::class_<FarEnvironment> far(m, "FarSightedEnvironment");
+    common(far);
+    far.def(py::init([](const Stronghold& world, py::dict config, bool stop) {
+            return std::make_unique<FarEnvironment>(Stronghold(world),thresholds(config),stop);
+        }), py::arg("stronghold"), py::arg("thresholds") = py::dict(), py::arg("stop_at_portal") = true)
+        .def_static("defaults", [] {
+            py::dict result;
+            for (size_t i=0; i<sight::COUNT; ++i)
+                result[py::str(sight::names[i])] = sight::Settings{}.values[i];
+            return result;
+        })
+        .def("get_action_types", [](FarEnvironment& env) {
+            py::list result;
+            for (auto action : env.getActions()) result.append(action_names[int(action.type)]);
+            return result;
+        })
+        .def("step_index", &FarEnvironment::step_index, py::arg("index"), py::arg("action") = py::none())
+        .def("get_state", [](const FarEnvironment& env, int index) {
+            const auto& n = env.state(index);
+            py::dict result;
+            constexpr const char* walls[]{"UNKNOWN","HIDDEN","OPEN"};
+            result["wall"] = walls[int(n.wall)];
+            result["entered"] = n.entered;
+            result["door"] = !n.door ? py::none() : py::cast(
+                *n.door==EyeBelief::gen::Door::IRON_DOOR ? "IRON_DOOR" :
+                *n.door==EyeBelief::gen::Door::WOOD_DOOR ? "WOOD_DOOR" : "CLEAR");
+            result["open"] = n.open;
+            return result;
+        }, py::arg("index"))
+        .def("_enter", &FarEnvironment::recordEntry)
+        .def("_door", &FarEnvironment::recordDoor);
 }

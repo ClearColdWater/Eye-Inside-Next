@@ -1,5 +1,6 @@
 """Test shipped Java classes and their offline payload in a fresh game directory."""
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -42,6 +43,18 @@ def main():
         java = [shutil.which("java"), "-Dfile.encoding=UTF-8", "-cp", cp]
         env = dict(os.environ, PYTHONHOME=str(work / "absent"), PYTHONPATH=str(work / "absent"),
                    PATH=os.path.join(os.environ["SystemRoot"], "System32") if os.name == "nt" else "")
+        if build.PLATFORM == "windows-x64":
+            subprocess.run(["javac", "--release", "17", "-encoding", "UTF-8", "-cp", cp, "-d", work,
+                            tests / "NativeModelsSmoke.java"], check=True)
+            models = []
+            with zipfile.ZipFile(jar) as archive:
+                for name in archive.namelist():
+                    if name.startswith("models/") and name.endswith(".zip"):
+                        folder = work / Path(name).stem
+                        with zipfile.ZipFile(io.BytesIO(archive.read(name))) as model:
+                            model.extractall(folder)
+                        models.append(str(Path(folder.name) / "model"))
+            subprocess.run([*java, "NativeModelsSmoke", *models], cwd=work, env=env, check=True, timeout=180)
         for test, location in (("InstallerSmoke", game), ("SessionSmoke", game / ".eye_inside_next")):
             try:
                 # The Java 17 launcher on Windows can replace non-ASCII arguments with '?'.

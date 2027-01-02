@@ -8,6 +8,7 @@ import threading
 from math import fsum, isfinite
 
 from .cores import Sampler
+from .doors import door_indices
 from .statistics import PosteriorStatistics
 
 LOG = logging.getLogger("eye_inside.sampling")
@@ -19,11 +20,8 @@ class Batch:
     def __init__(self, env, core, settings, error=None):
         self.core = core
         self.observation = env.get_observation()
-        # Hints must not reveal whether a hidden Five Way attempt succeeded.
-        doors = env._door_frontiers()
-        self.rooms = env.get_observed_ancestry_hash()
-        self.rooms.update(doors)
-        self.frontiers = set(doors.values())
+        self.rooms, self.unentered = door_indices(env, self.observation["nodes"])
+        self.frontiers = set(env.get_observed_frontiers())
         self.stats = PosteriorStatistics()
         self.random = random.Random(settings.seed)
         self.last = {}
@@ -37,7 +35,9 @@ class Batch:
         backward = [0.] * len(nodes)
         # The environment numbers observed children after their parents.
         for i in reversed(range(len(nodes))):
-            if i in self.frontiers:
+            # A remote child can account for only part of its parent's mass.
+            # Keep the full door estimate even when only leaves get map labels.
+            if i in self.unentered:
                 forward[i] = probabilities[i]
             else:
                 forward[i] = fsum(forward[c] for c in nodes[i]["children"] if c >= 0)
@@ -51,7 +51,7 @@ class Batch:
             for key, i in self.rooms.items():
                 p = array[i]
                 if not isfinite(p) or not -1e-9 <= p <= 1 + 1e-9:
-                    raise ValueError("Invalid frontier probability")
+                    raise ValueError("Invalid door probability")
                 values[prefix, str(key)] = min(1., max(0., p))
         return values
 
@@ -61,6 +61,22 @@ class Batch:
             "rounds": result["rounds"], "population": result["population"],
             "unique_ancestors": result["unique_ancestors"], "seed": str(seed), "threads": threads,
         }
+
+    def side_branches(self, forward):
+        """Partition unentered subtrees using the full observation, before map filtering."""
+        keys = {i: str(h) for h, i in self.rooms.items()}
+        result = {}
+        for i in self.unentered - self.frontiers:
+            node = self.observation["nodes"][i]
+            # A confirmed NONE child has zero mass and no public door key.
+            children = [forward.get(keys[c]) for c in node["children"] if c in keys]
+            total = forward.get(keys[i])
+            if total is None or None in children:
+                continue
+            rest = total - fsum(children)
+            if rest >= -1e-12:
+                result[keys[i]] = rest if rest > 1e-12 else 0.
+        return result
 
     def digest(self, settings):
         stats = self.stats
@@ -94,6 +110,7 @@ class Batch:
                 output[prob][key] = estimate.mean
                 output[error][key] = estimate.standard_error
                 output[ess][key] = estimate.ess_per_run
+            output["side_branch_prob"] = self.side_branches(output["subtree_portal_prob"])
         return output
 
 

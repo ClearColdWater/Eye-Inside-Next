@@ -135,6 +135,52 @@ public final class SessionSmoke {
         check(await(session, 0).observedNodes == 6, "Reload lost exploration history");
 
         session.stop();
+        check(caps.findEnvironment("far_sighted").config.allFields().size() == 20,"Missing far settings");
+        for (var environment : java.util.List.of("short_sighted", "far_sighted")) {
+            for (var field : caps.findEnvironment(environment).config.allFields())
+                check(field.advanced == !field.id.equals("stop_at_portal"), "Advanced setting " + field.id);
+        }
+        for (var core : java.util.List.of(caps.defaultCore, astra)) {
+            draft.core = core;
+            draft.setMode("single");
+            session.selectEnvironment("far_sighted");
+            var entrance = session.begin(0,-23,15,config(draft,false));
+            check(entrance.mapFrontiers.size()==2 && !entrance.mapFrontiers.contains(FIRST_ROOM)
+                    && !entrance.mapFrontiers.contains(494826422153510924L), "Nested observation leaves");
+            BeliefDigest split = await(session, 0);
+            var partition = split.partition(entrance.mapFrontiers);
+            check(partition != null && Math.abs(partition.leaves() + partition.sides() - 1) < 1e-9
+                    && split.sideBranch(494826422153510924L) != null, "Incomplete map probabilities");
+            session.begin(-874772857267191994L,18048,0,config(draft,false));
+            long end = 2072793228578730635L;
+            var dead = session.events(java.util.List.of(new EyeInsideSession.Event("ENTER", FIRST_ROOM)));
+            check(dead.mapFrontiers.contains(end) && dead.mapView.get(end) == EyeInsideSession.Disclosure.DEAD_END,
+                    "Missing dead-end class");
+            var classified = await(session, 0);
+            check(classified.forward(end) != null && classified.forward(end).probability == 0,
+                    "Dead-end leaf must have zero portal probability");
+            var stricter = config(draft,false);
+            stricter.getAsJsonObject("environment").addProperty("DEAD_END",42);
+            check(session.configure(stricter).mapView.get(end) == EyeInsideSession.Disclosure.UNRESOLVED,
+                    "Dead-end threshold replay");
+            session.begin(871,128,128,config(draft,false));
+            long emptyWall = 494826422153510927L, wood = 494826422153510924L;
+            var before = session.events(java.util.List.of(new EyeInsideSession.Event("ENTER",FIRST_ROOM)));
+            check(before.mapFrontiers.contains(emptyWall), "Missing hidden frontier");
+            check(before.mapView.get(emptyWall) == EyeInsideSession.Disclosure.HIDDEN,"Missing wall");
+            var after = session.events(java.util.List.of(
+                    new EyeInsideSession.Event("BREAK_HIDDEN_WALL",emptyWall),
+                    new EyeInsideSession.Event("OPEN",wood),
+                    new EyeInsideSession.Event("CLOSE",wood)));
+            check(!after.mapView.containsKey(emptyWall),"Checked NONE");
+            var belief = await(session,0);
+            check(belief.forward(emptyWall)==null && belief.forward(wood)!=null,"Wrong frontier");
+            var payload = config(draft,false);
+            payload.getAsJsonObject("environment").addProperty("WIDTH",0);
+            var replay = session.configure(payload);
+            check(!replay.mapView.containsKey(emptyWall) && replay.mapView.containsKey(wood),"Lost replay");
+            session.stop();
+        }
         EyeInsideSession.Update stopped = session.poll();
         check(!stopped.running && stopped.digest == null, "Stale results after stop");
     }

@@ -67,9 +67,14 @@ def main():
                         "-d", classes, *sources, ROOT / "tests/java/ProtocolSmoke.java",
                         ROOT / "tests/java/SessionSmoke.java",
                         JAVA.parent / "map/FloorPlan.java", JAVA.parent / "map/RoomSymbols.java",
+                        JAVA.parent / "map/SightSettings.java", JAVA.parent / "map/SightCone.java",
+                        JAVA.parent / "map/SightScan.java", ROOT / "tools/sight_lab/SightDeck.java",
+                        ROOT / "tests/java/SightSmoke.java",
                         ROOT / "tests/java/FloorPlanSmoke.java"], check=True)
         java = ["java", "-classpath", classes + os.pathsep + str(jar)]
         subprocess.run([*java, "io.github.mjtb49.strongholdtrainer.map.FloorPlanSmoke"], check=True)
+        subprocess.run([*java, "-ea", "io.github.mjtb49.strongholdtrainer.map.SightSmoke",
+                        str(Path(classes).resolve()), ROOT / "tools/sight_lab/views.txt"], check=True)
         session = Session()
         try:
             fixture = {"caps": session.capabilities(), "digest": snapshot(session)}

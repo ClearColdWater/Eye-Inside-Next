@@ -54,6 +54,24 @@ public final class ProtocolSmoke {
         check(result.forward(42000000294L) != null, "No prediction for visited first room");
         raw.getAsJsonObject("subtree_portal_prob").addProperty("18446744073709551615", .25);
         check(BeliefDigest.fromJson(raw).forward(-1L).probability == .25, "Unsigned hash");
+        raw.remove("side_branch_prob");
+        check(BeliefDigest.fromJson(raw).sideBranch(-1L) == null, "Older digest invented a branch");
+        JsonObject sides = new JsonObject();
+        raw.add("side_branch_prob", sides);
+        sides.addProperty("18446744073709551615", .1);
+        raw.getAsJsonObject("subtree_portal_prob").addProperty("3", .15);
+        raw.getAsJsonObject("subtree_portal_prob").addProperty("4", .75);
+        BeliefDigest split = BeliefDigest.fromJson(raw);
+        check(split.partition(java.util.Set.of(3L,4L)).sides() == .1, "Missing branch total");
+        check(split.partition(java.util.Set.of(3L)) == null, "Renormalized incomplete tree");
+        check(split.partition(java.util.Set.of(-1L,4L)) == null, "Internal node counted twice");
+        sides.addProperty("18446744073709551615", .26);
+        try {
+            BeliefDigest.fromJson(raw);
+            throw new AssertionError("Side probability larger than subtree accepted");
+        } catch (io.github.mjtb49.strongholdtrainer.eyeinside.BackendException expected) {
+            // The whole digest is inconsistent.
+        }
     }
 
     private static void unavailableCore(JsonObject original, ParticleSettings saved) throws Exception {

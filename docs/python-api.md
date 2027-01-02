@@ -46,14 +46,54 @@ The world seed determines the actual layout. The sampler sees only the public ob
 
 ### Choose an action
 
-| What you want to explore | Available actions | Take a step |
+| How to select an action | Lookup | Take a step |
 | --- | --- | --- |
-| All benchmark actions, including checks for rooms that may be absent | `env.get_actions()` returns observation indices. `env.get_action_costs()` uses the same order. | `env.step_index(i)` |
-| Physical rooms only | `env.get_action_frontiers_ancestry_hash()` maps room hashes to observation indices. | `env.step(ancestry_hash)` |
+| By observation index | `env.get_actions()` lists every action. `env.get_action_costs()` uses the same order. | `env.step_index(i)` |
+| By ancestry hash | `frontiers = env.get_action_frontiers_ancestry_hash()` maps every action hash to its observation index in that order. | `env.step(h)` |
+
+An action hash identifies an attempted branch by its parent and original child slot. A hidden Five Way exit has the same hash whether or not a room generated. Checking an empty slot reveals `NONE` and removes it from the action list. Even a visibly empty slot has a hash while it remains in `get_actions()`.
+
+`env.get_observed_ancestry_hash()` maps every observed branch to its node index. Checking a branch preserves this mapping, even when the result is `NONE`. The simulator treats `env.step(h)` and `env.step_index(frontiers[h])` identically. The game bridge separately validates physical room entries.
+
+For example, with Short Sighted and `generate_stronghold(1444, -23, 15)`, enter the first Five Way crossing with `env.step_index(1)`. The hidden branch at hash `494826422153510926` maps to node 3 in both dictionaries. Calling `env.step(494826422153510926)` reveals `NONE`. The observed dictionary still maps that hash to 3, and the remaining actions are `[2, 4]`.
 
 Both step methods return the actual traversal cost. Use `env.get_elapsed_time()` for the total and `env.done()` to check whether you have reached the portal room. Call `env.get_observation()` again after each step. Each observation is a serializable snapshot with a `starter_direction` and a list of `nodes`. Each node records its child indices, outcome likelihoods and optional branch-attempt likelihoods. Later steps leave earlier snapshots unchanged.
 
 **Keep observation indices and generation indices separate.** Use an observation index to look up `run["probabilities"][i]` or `particle.observed(i)`. For ground-truth checks, `world.get_piece(j)` takes a generation index from `0` to `len(world) - 1`.
+
+### Far Sighted
+
+```python
+from eye_inside import FarSightedEnvironment, generate_stronghold
+
+env = FarSightedEnvironment(generate_stronghold(1444, -23, 15),
+                            {"WIDTH": 160}, stop_at_portal=False)
+env.step(42000000294)
+h = 494826422153510926
+i = env.get_action_frontiers_ancestry_hash()[h]
+assert env.get_state(i)["wall"] == "HIDDEN"
+cost = env.step_index(i, "BREAK_HIDDEN_WALL")  # 4.2 including the return trip
+assert h not in env.get_action_frontiers_ancestry_hash()
+assert h in env.get_observed_ancestry_hash()
+```
+
+Far Sighted can discover several rooms at a time, so the same hash can have a different observation index in each environment. Both environments expose `get_observed_frontiers()` in observation order. It returns unentered leaves of the complete observation tree that still admit a real room. A hidden attempt remains eligible until confirmed empty. A child confirmed as `NONE` still counts as a child, even though its hash is absent from the map. To enumerate all unentered attempts including internal nodes, subtract `set(env.get_visited())` from `set(env.get_observed_ancestry_hash().values())`.
+
+The action list contains only targets accessible from entered rooms. Pair `get_actions()` with `get_action_types()` and `get_action_costs()` in the same order. Refresh the lists after every step.
+
+| Next action | Effect |
+| --- | --- |
+| `BREAK_HIDDEN_WALL` | Check the wall at eye height. The cost estimate excludes the return trip until the check reveals an empty slot. A solid door behind the wall stays closed. |
+| `PEEK` | Open a solid door and observe from its threshold. The target is still unentered. |
+| `ENTER` | Visit the target and observe its immediate exits. |
+
+`step(hash)` takes the current action. Pass the optional action name to `step_index` to reject a mismatch. `get_state(i)` returns `wall` (`UNKNOWN`, `HIDDEN` or `OPEN`), `door` (`None`, `WOOD_DOOR`, `IRON_DOOR` or `CLEAR`), `open` and `entered`. `CLEAR` means no solid door was identified at a checked opening. It does not guarantee a room behind it.
+
+`FarSightedEnvironment.defaults()` lists all 19 visibility settings. The independent `DEAD_END` threshold defaults to 64. It separates outcomes 0–2 and 15 from the other outcomes at the same surface as the wall check (`NONE`). Exact room types still use the opening one block farther in. Pass overrides in the second argument. See [visibility settings](playing.md#use-far-sighted) for units.
+
+On entry, turns get a second view one block toward the exit. Five Way crossings get one two blocks forward and one block higher. Branchable corridors recheck only their side openings from one block toward the entrance. Each view must pass its own thresholds. Both update a single observation in one action. Peeking, breaking a wall and entering other room types keep their single viewpoint.
+
+Both environments accept `stop_at_portal=False`. In that mode `done()` stays false, so stop the loop when `get_actions()` is empty or your own objective is met.
 
 ## Custom statistics
 
@@ -103,7 +143,7 @@ Each piece also exposes `direction`, `door`, `custom_data`, four `attempted_side
 
 ## Estimate branch sizes
 
-How many rooms and libraries might lie beyond each unexplored exit? Set `include_moments=True` to estimate the built-in features without keeping entire layouts. This example uses physical room hashes to identify the exits and observation indices to look up the estimates.
+How many rooms and libraries might lie beyond each unexplored exit? Set `include_moments=True` to estimate the built-in features without keeping entire layouts. This example uses action hashes to identify the exits and observation indices to look up the estimates.
 
 ```python
 from eye_inside import (
@@ -113,8 +153,7 @@ from eye_inside import (
 if __name__ == "__main__":
     world = generate_stronghold(-1, -23, 15)
     env = ShortSightedEnvironment(world)
-    first_room = next(iter(env.get_action_frontiers_ancestry_hash()))
-    env.step(first_room)
+    env.step_index(1)
     observation = env.get_observation()
     exits = env.get_action_frontiers_ancestry_hash()
     stats = PosteriorStatistics()

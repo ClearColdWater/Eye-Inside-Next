@@ -1,4 +1,5 @@
 """Install, exercise and uninstall the distribution offline in a fresh venv."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,11 @@ from build_wheel import BASE, NAME, VERSION_PY, build
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dist", type=Path, default=build.ROOT / "dist")
+    args = parser.parse_args()
     supported = set(sys_tags())
-    wheels = [path for path in (build.ROOT / "dist").glob(f"{BASE}-*.whl")
+    wheels = [path for path in args.dist.glob(f"{BASE}-*.whl")
               if parse_wheel_filename(path.name)[3] & supported]
     if len(wheels) != 1:
         raise SystemExit(f"Expected one compatible {BASE} wheel in dist/, found {wheels}")

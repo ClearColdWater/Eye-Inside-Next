@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from ._environment import ShortSightedEnvironment, generate_stronghold, hardware_threads
+from ._environment import generate_stronghold, hardware_threads
+from . import environments
 from .cores import Sampler
 from .floor_map import MAP_VIEWS
 from .manifests import Catalog
@@ -23,9 +24,9 @@ def parse_hash(value):
 
 
 class Session:
-    selection = {"environment": "short_sighted", "model": "eye_belief"}
-
     def __init__(self, root=None):
+        self.selection = {"environment": "short_sighted", "model": "eye_belief"}
+        self.options = {key: {} for key in environments.NAMES}
         self.root = root
         self.catalog = Catalog.load(root)
         # Retain the last known schema across a temporary removal or failed update.
@@ -33,7 +34,11 @@ class Session:
         self.settings = Settings(self.catalog.default)
         self.scheduler = Scheduler(self.settings)
         self.env = self.world = None
-        self.history = []
+        self.events = []
+
+    @property
+    def history(self):
+        return [key for kind, key in self.events if kind == "ENTER"]
 
     @property
     def cores(self):
@@ -44,11 +49,10 @@ class Session:
         model = {"id": "eye_belief", "kind": "belief", "displayName": "Eye Belief",
                  "available": True, "config": {"schemaVersion": 1, "title": "Eye Belief",
                                                   "sections": []}}
-        env = {"id": "short_sighted", "displayName": "Short Sighted",
-               "config": {"schemaVersion": 1, "title": "Short Sighted", "sections": []},
-               "models": [model]}
+        envs = [dict(id=key, displayName=name, config=environments.schema(key), models=[model])
+                for key, name in environments.NAMES.items()]
         failures = self.scheduler.failures()
-        return {"environments": [env],
+        return {"environments": envs,
                 "cores": [c.describe() for c in self.catalog.cores.values() if c.id not in failures],
                 "core_errors": {**self.catalog.errors, **failures},
                 "default_core": self.catalog.default, "threads": hardware_threads()}
@@ -69,9 +73,12 @@ class Session:
         x = integer(params.get("chunkX"), "chunkX", -(1 << 31), (1 << 31) - 1)
         z = integer(params.get("chunkZ"), "chunkZ", -(1 << 31), (1 << 31) - 1)
         world = generate_stronghold(seed, x, z)
-        self.env = ShortSightedEnvironment(world)
+        key = self.selection["environment"]
+        options = environments.validate(key, params.get("config", {}).get("environment", self.options[key]))
+        self.env = environments.create(world, key, options)
+        self.options[key] = options
         self.world = world
-        self.history = []
+        self.events = []
         self._update(settings, reset=True)
         return {**self.selection, **self._observation_update()}
 
@@ -80,28 +87,48 @@ class Session:
         view = MAP_VIEWS.get(self.selection["environment"])
         if view is not None:
             result["map_view"] = view(self.env)
+            leaves = set(self.env.get_observed_frontiers())
+            result["map_frontiers"] = [str(h) for h, i in self.env.get_observed_ancestry_hash().items()
+                                       if i in leaves]
         return result
+
+    def _replay(self, key, options):
+        env = environments.create(self.world, key, options)
+        for kind, action in self.events:
+            if env.done():
+                break
+            environments.apply_event(env, self.world, kind, action)
+        return env
 
     def step(self, params):
         if self.env is None:
             raise RequestError("not_started", "No active stronghold")
-        actions = params.get("action_frontiers")
-        if not isinstance(actions, list) or not actions:
-            raise ValueError("Expected a nonempty list of action frontiers")
-        actions = [parse_hash(h) for h in actions]
+        events = params.get("events")
+        if events is None:
+            actions = params.get("action_frontiers")
+            if not isinstance(actions, list):
+                raise ValueError("Expected action frontiers")
+            events = [dict(kind="ENTER", hash=h) for h in actions]
+        elif "action_frontiers" in params:
+            raise ValueError("Ambiguous step")
+        if not isinstance(events, list) or not events:
+            raise ValueError("Expected nonempty events")
+        parsed = []
+        for event in events:
+            if not isinstance(event, dict) or event.get("kind") not in (
+                    "ENTER", "OPEN", "CLOSE", "REMOVE", "BREAK_HIDDEN_WALL"):
+                raise ValueError("Invalid game event")
+            parsed.append((event["kind"], parse_hash(event.get("hash"))))
         try:
-            for action in actions:
-                if self.env.done() or action not in self.env.get_action_frontiers_ancestry_hash():
-                    raise RequestError("not_frontier", f"Not a reachable frontier: {action}")
-                self.env.step(action)
-        except Exception:
-            # Roll back a partially applied replay. No sampling begins until
-            # every action in the new segment has passed validation.
-            self.env = ShortSightedEnvironment(self.world)
-            for action in self.history:
-                self.env.step(action)
+            for kind, action in parsed:
+                environments.apply_event(self.env, self.world, kind, action)
+        except Exception as exc:
+            key = self.selection["environment"]
+            self.env = self._replay(key, self.options[key])
+            if isinstance(exc, (ValueError, RuntimeError)):
+                raise RequestError("not_frontier", f"{kind} {action}: {exc}") from exc
             raise
-        self.history.extend(actions)
+        self.events.extend(parsed)
         self._update(self.settings, reset=True)
         return self._observation_update()
 
@@ -133,6 +160,14 @@ class Session:
     def command(self, cmd, params):
         if cmd in ("select_env", "select_model"):
             key = "environment" if cmd == "select_env" else "model"
+            if key == "environment" and params.get(key) in environments.NAMES:
+                target = params[key]
+                if target != self.selection[key]:
+                    if self.world is not None:
+                        self.env = self._replay(target, self.options[target])
+                        self._update(self.settings, reset=True)
+                    self.selection[key] = target
+                return dict(self.selection)
             if params.get(key) != self.selection[key]:
                 raise RequestError("not_available", f"Unavailable {key}")
             return self.selection
@@ -147,8 +182,16 @@ class Session:
         if cmd == "preview":
             return self.preview(params)
         if cmd == "configure":
-            self._update(self.settings.update(params.get("config"), self.cores))
-            return {"configured": True, **self.scheduler.poll()}
+            config = params.get("config")
+            settings = self.settings.update(config, self.cores)
+            key = self.selection["environment"]
+            options = environments.validate(key, config.get("environment", self.options[key]))
+            replay = options != self.options[key] and self.world is not None
+            if replay:
+                self.env = self._replay(key, options)
+            self.options[key] = options
+            self._update(settings, reset=replay)
+            return {"configured": True, **(self._observation_update() if replay else self.scheduler.poll())}
         if cmd == "begin":
             return self.begin(params)
         if cmd == "step":
@@ -157,7 +200,7 @@ class Session:
             return self.scheduler.poll()
         if cmd == "stop":
             self.env = self.world = None
-            self.history = []
+            self.events = []
             self._update(self.settings, reset=True)
             return {"stopped": True, "running": False}
         raise RequestError("unknown_command", f"Unknown command {cmd!r}")

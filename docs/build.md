@@ -1,6 +1,6 @@
 # Build and test Eye Inside Next
 
-These commands build the Windows x64 package. For other platforms and candidate builds, see [Building and releasing](release.md). Run PowerShell from the project root. The backend uses the [Eye Belief benchmark](../bench/) submodule. The Java mod builds from the [StrongholdTrainer](../StrongholdTrainer/) submodule. Initialize both on a fresh clone and after pulling changes to their pinned revisions.
+These commands build the Windows x64 package. For other platforms and candidate builds, see [Building and releasing](release.md). Run PowerShell from the project root. Building the bundled Astra core from source requires Git on PATH to apply the [far-sight changes](astra-far.md) in a temporary directory. The backend uses the [Eye Belief benchmark](../bench/) submodule. The Java mod builds from the [StrongholdTrainer](../StrongholdTrainer/) submodule. Initialize both on a fresh clone and after pulling changes to their pinned revisions.
 
 ```powershell
 git submodule update --init --recursive
@@ -67,10 +67,14 @@ Each submission must provide `submission.hpp` and may include other headers and 
 
 Register reusable cores in `adapters/<id>/core.toml`, following [Astra Persistent v58](../adapters/astra-persistent-v58/core.toml). Build them with `--all` or repeated `--core <id>` options. Different IDs can coexist. A new version with the same ID inherits compatible manual values, while unset fields follow the new defaults. You can recompile a core without rebuilding the mod JAR. See [Developing a particle filter core](cores.md).
 
+## Shared environment headers
+
+When developing across sibling checkouts, edit the shared headers in `Eye Belief Reforged/src/env/`. Run `python tools/sync_environment.py` to compare them with `Eye-Belief-Bench/env/` and the Next `bench/env/` submodule. Add `--write` to copy the four headers in that order. This leaves benchmark submissions and Git revisions untouched. The normal build only needs the pinned submodule.
+
 ## Repository layout
 
 - [bench/](../bench/) pins the benchmark repository, including its original `submission/`. The backend uses its `benchmark/`, `sampler/`, and `env/` directories.
 - [submissions/](../submissions/) stores original submissions and SHA-256 inventories by family and version. The in-game [Baseline](../adapters/baseline/core.toml) uses the [archived 1.0.0 copy](../submissions/baseline/1.0.0/submission/). [adapters/](../adapters/) defines the in-game budgets and menu fields. The installer maintains `.eye_inside_next/bundled-cores/` separately from user packages.
-- `cpp/environment/` provides world generation, the Short Sighted environment, and public observations. `cpp/sampling/` reuses the benchmark's Bootstrap scheduler and posterior features. `cpp/config/` handles typed settings.
+- `cpp/environment/` provides world generation, Short Sighted and Far Sighted environments, and public observations. `cpp/sampling/` reuses the benchmark's Bootstrap scheduler and posterior features. `cpp/config/` handles typed settings.
 - `bridge/` handles the local protocol, live updates, scheduling, and online statistics. See [Runtime protocol and statistics](runtime.md).
 - [StrongholdTrainer/](../StrongholdTrainer/) contains the Fabric mod and Java integration. For either submodule, commit changes in its own repository first, then stage the updated submodule path in this repository to record the new commit ID.

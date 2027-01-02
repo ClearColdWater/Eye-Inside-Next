@@ -2,6 +2,8 @@
 
 Run these steps from the project root to install a submission from `temp/` into the local `build/` directory. The examples use Astra Persistent v58. Substitute the appropriate ID and version for another core.
 
+For Astra derivatives, follow the [far-sight migration guide](astra-far.md) as well. It covers the shared overlay, generation constraints, native checks and repeatable failure cases.
+
 ## 1. Review the submission
 
 Locate the directory that directly contains `submission.hpp`. Check its header dependencies, runtime files, and read/write behavior against the [submission contract](../bench/docs/submission.md). The build loads native extensions and runs registration code, so confirm the source is trusted. Look for links outside the directory, missing data, and dependencies on external services.

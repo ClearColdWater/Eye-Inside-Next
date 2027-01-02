@@ -1,0 +1,40 @@
+allprojects { p ->
+  p.plugins.withId('fabric-loom') {
+    p.loom.runs.client.runDir = '../build/sight-tuner/game'
+  }
+  p.afterEvaluate {
+    def base = p.file('../build/sight-tuner')
+    def game = new File(base,'game')
+    def classesDir = new File(base, 'lab-classes')
+    def smokeCompile = p.tasks.register('compileSightLab', JavaCompile) {
+        dependsOn p.tasks.classes
+        source p.file('../tools/sight_lab/SightLab.java'), p.file('../tools/sight_lab/SightDeck.java')
+        destinationDirectory = classesDir
+        classpath = p.sourceSets.main.runtimeClasspath
+        options.release = 17
+        options.compilerArgs.add('-proc:none')
+        options.encoding = 'UTF-8'
+        doLast {
+            new File(classesDir, 'fabric.mod.json').text = '{"schemaVersion":1,"id":"sight_lab","version":"1.0.0","environment":"client","entrypoints":{"client":["io.github.mjtb49.strongholdtrainer.map.SightLab"]}}'
+        }
+    }
+    p.tasks.named('runClient') {
+        dependsOn smokeCompile
+        workingDir game
+        classpath classesDir
+        args '--gameDir',game.absolutePath,'--width','1600','--height','900'
+        def deck = p.hasProperty('repeatSight') ? 'repeat' : p.hasProperty('balanced') ? 'balanced' : 'views'
+        jvmArgs '-Dlab.start='+(p.findProperty('labStart') ?: (deck == 'repeat' ? '0' : '1')),
+                '-Dlab.views='+p.file("../tools/sight_lab/"+deck+".txt").absolutePath,
+                '-Dlab.verifyView='+p.hasProperty('verifyView'),'-Xmx2G','-Djava.awt.headless=true'
+        doFirst {
+            game.mkdirs()
+            def options = new File(game, 'options.txt')
+            if (!options.exists()) {
+                options.text = 'version:2567\nsoundCategory_master:0.0\npauseOnLostFocus:false\nrenderDistance:4\nmaxFps:60\ngamma:1.0\nfov:0.5\nbobView:false\nfullscreen:false\nlang:zh_cn\nguiScale:2\n'
+            }
+            workingDir game
+        }
+    }
+  }
+}

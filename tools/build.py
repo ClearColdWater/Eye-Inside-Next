@@ -107,8 +107,9 @@ def read_specification(path):
     info = tomllib.loads(path.read_text(encoding="utf-8"))
     submission = (path.parent / info["submission"]).resolve()
     settings = (path.parent / info["settings"]).resolve() if info.get("settings") else None
+    overlay = (path.parent / info["overlay"]).resolve() if info.get("overlay") else None
     return dict(id=info["id"], name=info["name"], version=info["version"],
-                submission=submission, settings=settings)
+                submission=submission, settings=settings, overlay=overlay)
 
 
 def versioned_name(name, version):
@@ -212,10 +213,42 @@ def common_key(bench):
                   bench / "sampler", bench / "env", *sorted((bench / "benchmark").glob("*.hpp")))
 
 
+# Astra's archived reach.hpp mixes CRLF and LF. Apply the LF patch to a
+# temporary copy with the same text conversion on every build host.
+OVERLAY_GIT_CONFIG = "core.autocrlf=input"
+
+
+def stage_submission(info, destination):
+    """Materialize the exact game sources without modifying the upstream archive."""
+    shutil.copytree(info["submission"], destination)
+    overlay = info.get("overlay")
+    if not overlay:
+        return
+    # Run outside the enclosing checkout even for a snapshot under build/.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(destination.parent.resolve()))
+    subprocess.run(["git", "-c", OVERLAY_GIT_CONFIG, "apply", "--no-index",
+                    "--whitespace=error", str(overlay / "port.patch")],
+                   cwd=destination, env=env, check=True)
+    for header in overlay.glob("*.hpp"):
+        target = destination / header.name
+        if target.exists():
+            raise SystemExit(f"Overlay header would replace {target.name}. Use port.patch for edits.")
+        shutil.copy2(header, target)
+
+
+def stage_snapshot(info, bench, snapshot):
+    for folder in ("benchmark", "sampler", "env"):
+        shutil.copytree(bench / folder, snapshot / folder,
+                        ignore=shutil.ignore_patterns("reference", "tests"))
+    stage_submission(info, snapshot / "submission")
+
+
 def core_key(info, common):
     # A core.toml may have its own helper headers next to the adapter.
     settings = info["settings"]
     adapters = sorted(settings.parent.glob("*.hpp")) if settings else []
+    if info.get("overlay"):
+        adapters.extend((info["overlay"], OVERLAY_GIT_CONFIG))
     return digest(common, ROOT / "cpp/sampling", ROOT / "cpp/config", ROOT / "cpp/environment/codec.hpp",
                   info["submission"], settings, *adapters, info["version"])
 
@@ -236,10 +269,7 @@ def build_core(info, bench, output, common, force):
         # Keep that layout private to this build, with no writes into the benchmark.
         with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             snapshot = Path(tmp)
-            for folder in ("benchmark", "sampler", "env"):
-                shutil.copytree(bench / folder, snapshot / folder,
-                                ignore=shutil.ignore_patterns("reference", "tests"))
-            shutil.copytree(submission, snapshot / "submission")
+            stage_snapshot(info, bench, snapshot)
             module = snapshot / ("native" + SUFFIX)
             compile_module(source, module, snapshot, settings)
             fields = read_schema(snapshot)

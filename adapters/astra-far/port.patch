@@ -1,0 +1,1056 @@
+--- a/adjustment.hpp
++++ b/adjustment.hpp
+@@ -86,7 +86,7 @@
+         return r;
+     }
+     template<class Frames>
+-    void fit(const Frames& frames,const std::array<double,cap>& shift) {
++    void fit(const Frames& frames,const std::vector<double>& shift) {
+         if(frames.size()<=1)return;
+         unsigned n=unsigned(frames.size()),m=unsigned(frames[0].weights.size());
+         std::vector<std::vector<double>> normalized;
+@@ -94,10 +94,10 @@
+             auto& p=normalized.emplace_back(f.weights);
+             double s=0;
+             for(unsigned i=0;i<m;++i)if(p[i]>0.) {
+-                Bits u=f.samples[i].unpaid;
++                const auto& words=f.samples[i].unpaid.words;
+                 double y=0;
+-                for(uint64_t k=u.a;k;k&=k-1)y+=shift[std::countr_zero(k)];
+-                for(uint64_t k=u.b;k;k&=k-1)y+=shift[64+std::countr_zero(k)];
++                for(size_t j=0;j<words.size();++j)
++                    for(uint64_t k=words[j];k;k&=k-1)y+=shift[64*j+std::countr_zero(k)];
+                 s+=(p[i]*=std::exp(y));
+             }
+             for(auto& a:p)a/=s;
+--- a/anchor_signal.hpp
++++ b/anchor_signal.hpp
+@@ -6,7 +6,7 @@
+ struct AnchorSignal {
+     using Vec=AnchorNet::Vec;
+     static bool useful(const Layout& l,int i) {
+-        if(i<2 || !l.enabled)return false;
++        if(i<2 || !l.enabled || !l.slots[i].located)return false;
+         auto& s=l.slots[i];
+         return l.jobs[i].n || (!s.terminal && s.code!=flat && s.type!=T::LIBRARY && s.type!=T::PORTAL_ROOM);
+     }
+@@ -104,7 +104,7 @@
+             x[101]+=.43f*b.open;
+             x[102]+=.26f*b.hasRare;
+             x[103]+=.35f*(t.type==T::PORTAL_ROOM || t.type==T::LIBRARY);
+-            x[104]+=.32f*(t.code<3);
++            x[104]+=.32f*(t.shortOnly());
+             if(t.limitBit) {
+                 float w=1.f/std::max(1,d);
+                 int gap=PieceTypeSelection::instanceLimit(t.type)-l.reserved[int(t.type)];
+@@ -115,7 +115,7 @@
+                 int h=t.regular?r.stems[e].goal:r.actions[e].goal;
+                 float w=t.regular?r.stems[e].average:float(Routes::discount)*r.actions[e].average;
+                 x[107]+=.43f*w/(.0001f+r.initial[h]);
+-                x[108]+=.42f*(l.slots[r.target[h]].code<3)*w/(.0001f+r.initial[h]);
++                x[108]+=.42f*(l.slots[r.target[h]].shortOnly())*w/(.0001f+r.initial[h]);
+             }
+         }
+         x[109]=.23f*deep;
+--- a/arrival.hpp
++++ b/arrival.hpp
+@@ -9,7 +9,7 @@
+         int actor;
+         bool regular;
+         Routes::Lengths lengths;
+-        std::vector<uint8_t> src,dst;
++        std::vector<int> src,dst;
+     };
+     struct Goal {
+         int g,c;
+@@ -33,8 +33,8 @@
+                     int b=t.parent;
+                     Source root{a,s.regular,s.regular?r.stems[k].depths:r.actions[k].depths};
+                     while(a!=b && a>0 && b>0) {
+-                        if(a>b){root.src.push_back(uint8_t(a));a=l.slots[a].parent;}
+-                        else {root.dst.push_back(uint8_t(b));b=l.slots[b].parent;}
++                        if(a>b){root.src.push_back(a);a=l.slots[a].parent;}
++                        else {root.dst.push_back(b);b=l.slots[b].parent;}
+                     }
+                     if(!root.src.empty() && !root.dst.empty())q.roots.push_back(std::move(root));
+                 }
+--- a/deadline.hpp
++++ b/deadline.hpp
+@@ -19,14 +19,14 @@
+     // all subsequent exits are necessarily empty. This is a common
+     // cause for several empty siblings that have no geometric source.
+     int closer=-1,closingType=-1,tail=0;
+-    std::array<bool,cap> onPath{};
++    std::vector<bool> onPath;
+     std::vector<std::array<Tab,bins>> closing;
+     std::array<double,knots> hazard[12][7];
+     std::array<float,bins> expired;
+     std::array<double,knots> cdf[12][7];
+     std::array<uint8_t,knots> clock[9][fronts+1];
+     bool useful=false;
+-    double reference[cap]{};
++    std::vector<double> reference;
+     static double rate(int type) {
+         constexpr double estimate[12]={1.13,1,.69,1,1,1.20,1.28,2.5,.89,1.11,1.12,1};
+         return estimate[type];
+@@ -72,6 +72,8 @@
+     }
+     void build(const Layout& l,const Routes& routes) {
+         if(!l.enabled)return;
++        onPath.resize(l.jobs.size());
++        reference.resize(l.jobs.size());
+         selectCloser(l,routes);
+         if(closer<0 && l.timed.empty())return;
+         useful=true;
+--- a/deep.hpp
++++ b/deep.hpp
+@@ -40,7 +40,7 @@
+     bool hit(const Box& b)const {
+         if(!target.tests[0].intersectWith(b))return false;
+         int f=target.blocker(b);
+-        return target.code==none?(f==0 || f==4):f==target.code+1;
++        return target.code==none?(f==0 || f==4):target.acceptsLength(f);
+     }
+     void push(Place p,int parent,int owner,int type,int side,int depth,float attempt,float reach) {
+         if(reach<1.e-9f || p.doomed())return;
+@@ -56,7 +56,7 @@
+     void seed() {
+         for(int i=2;i<int(l.slots.size());++i) {
+             auto& x=l.slots[i];
+-            if(l.jobs[i].n || x.terminal || x.type==T::LIBRARY || l.ancestor(target.parent,i))continue;
++            if(!x.located || l.jobs[i].n || x.terminal || x.type==T::LIBRARY || l.ancestor(target.parent,i))continue;
+             if(x.code==masked || x.code==flat) {
+                 push(x.place,-1,i,-1,-1,1,1.f,1.f);
+             } else if(x.regular && observation::maxChildCount(O(x.code))) {
+@@ -102,7 +102,7 @@
+             for(int j=0;j<len;++j)qualify(trail[j],.97f);
+             for(int j=0;j<int(l.slots.size());++j)if(j!=observed && j!=r.target[g]) {
+                 auto& x=l.slots[j];
+-                if(x.reserved || x.code<3)qualify(x.box,x.exact?.81f:.50f);
++                if(x.located && (x.reserved || x.code<3))qualify(x.box,x.exact?.81f:.50f);
+             }
+             float z=std::max({success[0],success[1],success[2]});
+             if(z>0) {
+@@ -157,7 +157,7 @@
+         }
+         // Fold child messages into their parent, retaining only productive paths.
+         auto actionBase=r.actions.size(),stemBase=r.stems.size();
+-        std::array<int,cap> roots{};
++        std::vector<int> roots(l.slots.size());
+         float mass=0;
+         auto connect=[&](int& index,int side,int action,float rate){
+             if(!index) {
+@@ -200,7 +200,7 @@
+         int left=4;
+         for(int g=0;g<r.goals && left;++g) {
+             auto& s=l.slots[r.target[g]];
+-            if(s.code>=3 || r.initial[g]>.025f)continue;
++            if(!s.shortOnly() || r.initial[g]>.025f)continue;
+             if(!remote.grid) {
+                 auto tab=std::make_shared<Reach>();
+                 if(!tab->read())return;
+--- a/guide.hpp
++++ b/guide.hpp
+@@ -2,6 +2,7 @@
+ #include "layout.hpp"
+ #include "deadline.hpp"
+ #include "routes.hpp"
++#include "deferred.hpp"
+ #include "remote.hpp"
+ #include "arrival.hpp"
+ #include "deep.hpp"
+@@ -31,7 +32,7 @@
+     Arrival arrival;
+     LocalSignal signals;
+     Joint joint;
+-    std::array<double,cap> anchorRate{};
++    std::vector<double> anchorRate;
+     uint32_t batch=2;
+     void hooked(IS::stronghold::OnObservationSetHook) {
+         layout.build(this->getObservation(),this->getDeterminedType());
+@@ -44,7 +45,8 @@
+         arrival.prepare(layout,routes,remote,deadline.closer);
+         signals.build(layout,routes,remote,this->getObservation());
+         joint.build(layout,routes,this->getObservation(),deadline.closer);
+-        anchorRate.fill(1.);
++        anchorRate.assign(layout.jobs.size(),1.);
++        pressure.assign(layout.jobs.size(),0.);
+         if(layout.enabled && layout.slots.size()>=64)
+             for(int i=2;i<int(layout.slots.size());++i)if(AnchorSignal::useful(layout,i)) {
+                 auto values=AnchorSignal::get(*this,i);
+@@ -60,13 +62,13 @@
+     // In the continuous time representation, each compulsory expansion
+     // fires once. Under its posterior its integrated intensity therefore
+     // has expectation one. Estimate multiplicative corrections on a pilot.
+-    std::array<double,cap> pressure{};
++    std::vector<double> pressure;
+     double trust=0;
+     template<class Population>
+     void hookedTemplate(IS::stronghold::OnPopulationDeduction,const Population& pop) {
+         if(!layout.training)return;
+         if(pop.succeeded)pilot.sample(layout.jobs.size(),pop.particles,pop.posteriorWeights);
+-        std::array<double,cap> smoothed{};
++        std::vector<double> smoothed;
+         pilot.smooth(layout.jobs.size(),smoothed);
+         if(!pop.succeeded){
+             pressure=smoothed;trust=.78;return;
+@@ -89,7 +91,7 @@
+         trust=1.;
+     }
+     void fit(const Context& prior) {
+-        std::array<double,cap> shift{};
++        std::vector<double> shift(layout.jobs.size());
+         for(unsigned j=2;j<layout.jobs.size();++j) {
+             auto& job=layout.jobs[j];auto& s=layout.slots[j];
+             double q=std::clamp(prior.pressure[j],.25,4.);
+@@ -110,7 +112,7 @@
+     friend auto adl_direct_bases(std::type_identity<Thread>)->std::type_identity<std::tuple<B>>{return {};}
+     std::vector<double> weights;
+     std::array<double,16> demand;
+-    std::array<int,cap> pos;
++    std::vector<int> pos;
+     std::vector<int> pendingActions,activeActions,newStems;
+     uint32_t multiSteps() const { return this->proposalCtx->batch; }
+ };
+@@ -230,10 +232,11 @@
+     float network(unsigned t) const {
+         return fittedNet.evaluate(Descriptors::extract(*this,ctx,this->pieceIdxToObsIdx,t));
+     }
+-    mutable std::array<uint8_t,16> reserved{};
++    mutable std::array<int,16> reserved{};
++    mutable Deferred deferred;
+     mutable Bits held;
+-    std::array<Mask,cap> masks{};
+-    mutable std::array<uint8_t,cap> status{};
++    std::vector<Mask> masks;
++    mutable std::vector<uint8_t> status;
+     const Layout* layout=nullptr;
+     const Deadline* deadline=nullptr;
+     const Routes* routes=nullptr;
+@@ -285,7 +288,8 @@
+         farMass=remote->initial;
+         paths.clear();cursor=0;
+         tlCtx->pendingActions.clear();tlCtx->activeActions.clear();tlCtx->newStems.clear();
+-        status.fill(0);race={};
++        status.assign(layout->jobs.size(),0);race={};
++        deferred.pending.clear();
+         auto& l=plan();
+         if(l.training)exposure.assign(l.jobs.size(),0.f);
+         remaining=l.enabled ? l.count:0;
+@@ -344,6 +348,18 @@
+                 }
+             }
+         }
++        auto& placed=ctx.pieces[piece];
++        deferred.mark(placed.info.boundingBox,masks);
++        if(id.obsIdx>=2 && l.jobs[id.obsIdx].n && l.slots[id.obsIdx].type==T::UNKNOWN) {
++            int outcome=Remote::outcome(placed.getPieceType());
++            if(outcome>=0) {
++                Place at{};
++                at.dir=placed.direction;
++                at.depth=placed.depth;
++                deferred.bind(l,tlCtx->proposalCtx->getObservation(),id.obsIdx,at,outcome,
++                              placed.info.boundingBox,ctx.pieces,masks);
++            }
++        }
+         if(id.obsIdx>=0 && l.slots[id.obsIdx].exact) {
+             for(auto [i,m]:l.slots[id.obsIdx].changes)masks[i]=combine(masks[i],m);
+         } else {
+@@ -360,7 +376,7 @@
+         auto& s=plan().slots[c];
+         Mask m=combine(masks[c],s.siblings);
+         int f=m>>10;
+-        return s.code==none ? ((m&1) && (f==0 || f==4)) : f==s.code+1;
++        return s.code==none ? ((m&1) && (f==0 || f==4)) : s.acceptsLength(f);
+     }
+     double openChance(int c) const {
+         auto& s=plan().slots[c];int g=routes->number[c];
+@@ -431,7 +447,10 @@
+         if(!needed)return 0;
+         auto& pending=ctx.pendingChildren;
+         struct Term { const Deadline::Tab* row; int index; double alt; };
+-        Term terms[cap];
++        Term small[cap];
++        std::vector<Term> large;
++        if(pending.size()>cap)large.resize(pending.size());
++        Term* terms=large.empty()?small:large.data();
+         int n=0,must=0,front=int(pending.size());
+         int path=-1;const Deadline::Tab* ending=nullptr;
+         for(int k=0;k<int(pending.size());++k) {
+@@ -564,7 +583,7 @@
+         for(int c:l.loose)if(status[l.slots[c].parent]!=2 && !matched(c)) {
+             auto& s=l.slots[c];
+             x[22]+=1;
+-            if(s.code<3)x[23]+=1;
++            if(s.shortOnly())x[23]+=1;
+             else if(!l.jobs[s.parent].timed)x[24]+=1;
+             x[25]+=.34f*float(std::log(openChance(c)));
+         }
+@@ -593,7 +612,7 @@
+                 bonus+=std::log((matched(c)?1.:openChance(c))/s.delay);
+         }
+         if(deadline->useful || !l.gates.empty() || !arrival->list.empty())bonus+=future;
+-        for(int c:l.shorts)if(status[l.slots[c].parent]!=2 && (masks[c]>>10) && (masks[c]>>10)!=l.slots[c].code+1) {
++        for(int c:l.shorts)if(status[l.slots[c].parent]!=2 && (masks[c]>>10) && !l.slots[c].acceptsLength(masks[c]>>10)) {
+             bonus-=18.;break;
+         }
+         if(race.known)bonus+=std::log(race.current(IS::getTamedPieceType(ctx.lastPlaced)));
+@@ -608,6 +627,7 @@
+             return B::registerProposalsOfNextExpandIndex(prior,next);
+         auto& l=plan();auto& weights=tlCtx->weights;
+         weights.assign(pending.size(),1);
++        tlCtx->pos.resize(l.jobs.size());
+         unsigned last=IS::getTamedPieceType(ctx.lastPlaced);
+         unsigned limits=IS::getAssignedInstanceLimitCheckMask(this->getInstanceLimitCheckResults());
+         unsigned willFill=0,banned=0;
+@@ -628,11 +648,11 @@
+                 continue;
+             }
+             double v=(job.choice>=0?l.mixed(job,masks,last,limits,willFill,banned):
+-                l.estimate(id,masks,last,limits,false,willFill))*job.inv;
++                l.estimate(id,deferred.view(l),masks,last,limits,false,willFill))*job.inv;
+             if(!job.timed && job.hasRare && v>0 && limits!=255) {
+                 for(int a=0;a<job.n;++a) {
+                     int c=job.child[a];
+-                    auto& s=l.slots[c];
++                    const auto& s=deferred.view(l)[c];
+                     if(s.code==none && !s.forcedNone && !(combine(masks[c],s.siblings)&1))
+                         v*=1./(s.hasSource?s.delay:openChance(c));
+                 }
+@@ -714,7 +734,7 @@
+             }
+             for(int j=0;j<n;++j)if(add[j]>1.e-7 && dist[j]>0 && dist[j]<1) {
+                 double rest=std::max(base,mean-dist[j]*add[j]);
+-                double mix=s.code<3?.86:l.jobs[s.parent].timed?.24:.54;
++                double mix=s.shortOnly()?.86:l.jobs[s.parent].timed?.24:.54;
+                 double ratio=(rest+(1.-.5*(1.-mix))*add[j])/(rest+.5*(1.-mix)*add[j]);
+                 odds[j]=std::min(14.,odds[j]*ratio);
+                 change=true;
+@@ -742,17 +762,20 @@
+         Prior<Outcome>& prior,Next<Outcome> next) const override {
+         auto cont=[&](Prior<Outcome>& p){return B::registerProposalsOfNextPieceOutcome(x,y,z,d,depth,id,doomed,p,next);};
+         tlCtx->activeActions.clear();tlCtx->newStems.clear();
+-        if(!prior.isLive() || doomed.doomed() || (!remaining && id.obsIdx<0))return cont(prior);
++        if(!prior.isLive() || (!remaining && !need && id.obsIdx<0))return cont(prior);
+         auto& l=plan(); if(!l.enabled)return cont(prior);
+         const Slot* s=id.obsIdx>=0? &l.slots[id.obsIdx]:nullptr;
+         if(s){
++            // One record per observed attempt, including NONE and flat leaves.
++            // Release this connector before scoring against all other reservations.
+             held.reset(id.obsIdx);
++            if(!s->located)deferred.release(id.obsIdx);
+             if(!(s->visible&(1u<<none)))--need;
+-        }
+-        if(s && s->type!=T::UNKNOWN) {
+-            if(PieceTypeSelection::instanceLimit(s->type)>0)--reserved[unsigned(s->type)];
+-            if(s->code!=libraries)return cont(prior);
+-        }
++            if(id.obsIdx>=2 && PieceTypeSelection::instanceLimit(s->type)>0)
++                --reserved[unsigned(s->type)];
++        }
++        if(doomed.doomed() || (s && s->type!=T::UNKNOWN && s->code!=libraries))
++            return cont(prior);
+         std::array<double,16> w;
+         w.fill(1.);
+         const auto& cell=l.index.get(x,y,z);
+@@ -771,7 +794,7 @@
+                 if(remote->which[g]>=0)continue;
+                 double alt=std::max(.006,openChance(c)-Routes::discount*op.average);
+                 double middle=alt+op.average;
+-                double mix=l.slots[c].code<3?.87:l.jobs[l.slots[c].parent].timed?.42:.7;
++                double mix=l.slots[c].shortOnly()?.87:l.jobs[l.slots[c].parent].timed?.42:.7;
+                 for(int k=0;k<16;++k)if(p[k]>0)
+                     w[k]*=1.+mix*(std::min((alt+op.potential[k])/middle,15.)-1.);
+                 changed=true;
+@@ -793,20 +816,27 @@
+                 changed=true;
+             }
+             bool bad;
+-            if(s && s->code==masked)bad=!(s->allowed & (1<<order[t]));
+-            else if(s && s->code==libraries){
++            if(s && s->located && s->code==masked)bad=!(s->allowed & (1u<<k));
++            else if(s && s->located && s->code==libraries){
+                 bad=false;
+                 if(k==13)for(int i=2;i<int(l.slots.size());++i)if(i!=id.obsIdx && l.slots[i].reserved &&
+                     l.slots[i].box.intersectWith(s->tests[9])){bad=true;break;}
+             } else bad=checkBoxes && find_intersecting(l.boxes,door.actual(k))!=-1;
+-            if(bad)w[k]=0,changed=true;
+-            else if(cell.nearTarget){
++            if(bad){w[k]=0;changed=true;continue;}
++            if(deferred.obstructs(door.actual(k)) ||
++               (s && l.jobs[id.obsIdx].n && s->type==T::UNKNOWN &&
++                deferred.obstructedChild(l,tlCtx->proposalCtx->getObservation(),id.obsIdx,
++                                         door,k,ctx.existingBoxes))) {
++                w[k]*=.01;
++                changed=true;
++            }
++            if(cell.nearTarget){
+                 auto b=door.actual(k);
+                 for(int c:l.shorts) {
+                     auto& target=l.slots[c];
+                     if(status[target.parent]==2 || (masks[c]>>10))continue;
+                     int f=target.blocker(b);
+-                    if(f && f!=target.code+1) { w[k]*=.002;changed=true;break; }
++                    if(f && !target.acceptsLength(f)) { w[k]*=.002;changed=true;break; }
+                 }
+                 if(!tlCtx->activeActions.empty())continue;
+                 for(int c:l.loose){
+@@ -814,7 +844,7 @@
+                     auto& target=l.slots[c];
+                     if(status[target.parent]==2 || (masks[c] & 0x1c00) || !target.tests[0].intersectWith(b))continue;
+                     int hit=target.blocker(b);
+-                    if(target.code==none ? (hit==4 || hit==0) : (hit==target.code+1)){
++                    if(target.code==none ? (hit==4 || hit==0) : target.acceptsLength(hit)){
+                         w[k]=std::min(20.,w[k]*(target.code==none?4.:10.));changed=true;
+                     }
+                 }
+@@ -861,7 +891,7 @@
+                 norm+=p[k]*w[k];
+             }
+             if(z<=0 || norm<=0)continue;
+-            double mix=target.code<3?.87:.61;
++            double mix=target.shortOnly()?.87:.61;
+             for(int k=0;k<16;++k)if(p[k]>0)w[k]*=1.+mix*(std::min(38.,val[k]*norm/z)-1.);
+             changed=true;
+         }
+--- a/joint.hpp
++++ b/joint.hpp
+@@ -88,7 +88,7 @@
+         std::vector<Tree> trees;
+         for(int g=0;g<r.goals;++g) {
+             auto& s=l.slots[r.target[g]];
+-            if(s.code>=3 || r.initial[g]<=0)continue;
++            if(!s.shortOnly() || r.initial[g]<=0)continue;
+             for(int h=g+1;h<r.goals;++h) {
+                 auto& t=l.slots[r.target[h]];
+                 if(r.initial[h]<=0 || l.jobs[t.parent].timed || t.parent==closer)continue;
+--- a/layout.hpp
++++ b/layout.hpp
+@@ -15,7 +15,7 @@
+ using T = PieceType;
+ using Box = MutableBoundingBox;
+ using Obs = observation::Observation<double>;
+-constexpr int cap = 112; // the last exploration reveals at most five nodes
++constexpr int cap = 112; // race table horizon only (generator depth <= 51)
+ constexpr int none = 15;
+ constexpr int masked = 16;
+ constexpr int flat = 17;
+@@ -54,7 +54,8 @@
+ // Reuse the same placement functions as the benchmark to capture attachment
+ // points, including those where the required outcome is no room.
+ struct Survey : IS::stronghold::ConstrainedStrongholdSkeleton<double> {
+-    std::array<Place,cap> slots{};
++    std::vector<Place> slots;
++    explicit Survey(int n):slots(n),doomed(n) {}
+     std::optional<StrongholdPieceInfo> decideNextPieceInfo(
+         int x,int y,int z,Direction d,uint32_t depth,ObservationIndex id) override {
+         if(id.obsIdx>=0)slots[id.obsIdx]={x,y,z,d,depth};
+@@ -63,7 +64,7 @@
+     void onPieceDoomed(int x,int y,int z,Direction d,uint32_t depth,ObservationIndex id) const override {
+         if(id.obsIdx>=0)doomed[id.obsIdx]={x,y,z,d,depth};
+     }
+-    mutable std::array<Place,cap> doomed{};
++    mutable std::vector<Place> doomed;
+ };
+ 
+ // Low 10 bits indicate collision. The fallback short corridor depends on
+@@ -72,7 +73,7 @@
+ inline Mask combine(Mask a,Mask b) {
+     return (a&0x1c00) ? Mask(a|(b&1023)) : Mask(a|b);
+ }
+-struct Change { uint16_t index; Mask mask; };
++struct Change { int index; Mask mask; };
+ 
+ struct Slot {
+     int code=other;
+@@ -82,18 +83,38 @@
+     int last=noLast;
+     unsigned attempt=11, limitBit=0;
+     uint32_t visible=0;
++    bool located=false;
+     bool regular=false, reserved=false, exact=false, updates=false, forcedNone=false;
+     bool terminal=false, hasSource=false;
+     int source=-1,choice=-1;
+     double delay=1;
+     double branch=1;
+     Place place;
+-    Box box;
+-    std::array<Box,15> tests;
+-    Box region;
++    Box box{};
++    std::array<Box,15> tests{};
++    Box region{};
+     Mask siblings=0, initial=0;
+     std::vector<Change> changes;
+-    uint16_t allowed=0xffff;
++    uint16_t allowed=0xffff; // outcome bits, including distinct library heights
++    bool shortOnly() const { return type==T::SMALL_CORRIDOR; }
++    bool acceptsLength(int length) const {
++        return length>=1 && length<=3 && (visible & (1u<<(length-1)));
++    }
++    bool requiresBox() const { return (visible & ~0x7ff8u)==0; }
++    Box guaranteed(Place p) const {
++        // Every regular room contains the 5x5x5 turn box at its entrance.
++        return regular ? p.actual(code) : p.test(code==libraries ? 7 : 0);
++    }
++    void prepareGeometry(Place p) {
++        place=p;
++        forcedNone=p.doomed();
++        for(int k=0;k<15;++k)tests[k]=place.test(k);
++        region=tests[0];
++        for(int k=0;k<10;++k) {
++            region.expandTo(tests[k]);
++            if(!canStrongholdGoDeeper(tests[k]))initial|=1<<k;
++        }
++    }
+     int blocker(const Box& b) const {
+         if(!tests[14].intersectWith(b))return 0;
+         if(b.minY==tests[14].minY && b.minY>1)
+@@ -110,23 +131,29 @@
+     // Cheap conditional probability of the observation at this connector.
+     // Used only as a proposal score. The sampler calculates the actual mass.
+     double probability(Mask m,unsigned previous,unsigned limits) const {
+-        if(forcedNone || limits==255)return code==none || code==flat ? 1:0;
+-        if(code==flat || code==other)return 1;
+-        if(code<3 && int(m>>10)!=code+1)return 0;
++        if(forcedNone || limits==255)return (visible>>none)&1u;
++        if(code==flat)return 1;
++        const int hit=m>>10;
++        const int fallback=hit>0 && hit<4 ? hit-1 : none;
++        if(code==other && (m&1))return (visible>>fallback)&1u;
++        if(shortOnly() && !acceptsLength(hit))return 0;
+         if(code==none && (m>>10)>0 && (m>>10)<4)return 0;
+         if((code==12 && !(m&512)) || (code==13 && (m&512)))return 0;
+-        if(m&1)return code==none || code<3 ? 1:0;
++        if(m&1)return code==none || shortOnly() ? 1:0;
+         const unsigned key=IS::assignedCollisionMaskIdx[m&511];
+         if(key>=IS::MAX_COLLISION_MASK_IDX)return .1;
+         auto a=IS::getLandingWeight(depth,previous,key,limits);
+         double inv=1./a[12], f=a[11]*inv;
+-        if(attempt==11 && code!=masked)return (f*f)*(f*f)*f;
++        if(attempt==11 && code!=masked && code!=other)return (f*f)*(f*f)*f;
+         double fac=inv*(1+f*(1+f*(1+f*(1+f))));
+-        if(code==masked) {
++        if(code==masked || code==other) {
+             int w=0;
+-            for(int k:{0,1,2,3,6,8})
+-                if(allowed&(1u<<k))w+=a[k];
+-            return fac*w;
++            for(unsigned u=visible & allowed & 0x7ff8u;u;u&=u-1) {
++                int k=std::countr_zero(u);
++                if((k==12 && !(m&512)) || (k==13 && (m&512)))continue;
++                w+=a[order[unsigned(types[k])]];
++            }
++            return fac*w+(((visible>>fallback)&1u) ? f*f*f*f*f : 0);
+         }
+         return fac*a[attempt];
+     }
+@@ -156,23 +183,26 @@
+     double logDelay=0;
+     bool timed=false;
+     double rate=1;
+-    std::vector<uint8_t> path;
++    std::vector<int> path;
+ };
+ 
+ struct Bits {
+-    uint64_t a=0,b=0;
++    std::vector<uint64_t> words;
+     void set(unsigned id) {
+-        if(id<64)a|=uint64_t{1}<<id;
+-        else b|=uint64_t{1}<<(id-64);
++        if(words.size()<=id/64)words.resize(id/64+1);
++        words[id/64]|=uint64_t{1}<<(id%64);
+     }
+     void reset(unsigned id) {
+-        if(id<64)a&=~(uint64_t{1}<<id);
+-        else b&=~(uint64_t{1}<<(id-64));
+-    }
+-    bool overlaps(Bits x) const { return ((a&x.a)|(b&x.b))!=0; }
++        if(words.size()>id/64)words[id/64]&=~(uint64_t{1}<<(id%64));
++    }
++    bool overlaps(const Bits& x) const {
++        for(size_t k=0;k<std::min(words.size(),x.words.size());++k)
++            if(words[k]&x.words[k])return true;
++        return false;
++    }
+ };
+ struct Cell {
+-    std::vector<uint8_t> observers;
++    std::vector<int> observers;
+     Bits reserved;
+     bool nearTarget=false;
+ };
+@@ -201,7 +231,7 @@
+ }();
+ struct Gate {
+     int connector;
+-    std::vector<uint8_t> src,dst;
++    std::vector<int> src,dst;
+     double alt;
+ };
+ struct Layout {
+@@ -210,8 +240,8 @@
+     std::vector<int> loose, timed, shorts;
+     std::vector<Gate> gates;
+     std::vector<Choice> choices;
+-    std::array<uint8_t,16> reserved{};
+-    std::array<Mask,cap> initMask{};
++    std::array<int,16> reserved{};
++    std::vector<Mask> initMask;
+     SoABoundingBox boxes;
+     Index index;
+     Bits held;
+@@ -234,8 +264,9 @@
+     }
+     void build(const Obs& obs,const std::vector<T>& determined) {
+         int n=int(obs.nodes.size());
+-        if(n<2 || n>cap || !obs.starterDirection || obs.nodes[0].ch[0]!=1)return;
+-        Survey survey;
++        if(n<2 || !obs.starterDirection || obs.nodes[0].ch[0]!=1)return;
++        Survey survey(n);
++        initMask.resize(n);
+         survey.build(obs,determined);
+         slots.resize(n);jobs.resize(n);
+         for(int i=0;i<n;++i) {
+@@ -243,15 +274,17 @@
+             s.type=determined[i];
+             s.place=survey.slots[i];
+             if(survey.doomed[i].depth)s.place=survey.doomed[i];
+-            if(i>0 && !s.place.depth)return;
++            // Depth, edges, attempts and quotas are known even if an ancestor
++            // has several possible exit positions. Keep original node IDs.
++            s.located=i==0 || s.place.depth!=0;
++            if(!s.located)s.place.depth=slots[s.parent].place.depth+1;
+             s.depth=IS::getTamedDepth(s.place.depth);
+-            s.forcedNone=s.place.doomed();
+             s.branch=branches(node,s.type);
+             for(int k=0;k<16;++k)if(node.outcomeLikelihood[k]>0)s.visible|=1u<<k;
+             if(std::popcount(s.visible)==1)s.code=std::countr_zero(s.visible);
+             if(s.visible==0xffff)s.code=flat;
+             if(s.visible==0x3000)s.code=libraries;
+-            if(s.visible==((1u<<3)|(1u<<4)|(1u<<5)|(1u<<6)|(1u<<7)|(1u<<10)))s.code=masked;
++            if(s.code==other && s.requiresBox())s.code=masked;
+             if(i==0)s.code=7;
+             if(i==1)s.code=11;
+ 
+@@ -266,40 +299,38 @@
+         for(int i=0;i<n;++i) {
+             auto& s=slots[i];
+             s.regular=s.code>=3 && s.code<=14;
+-            s.reserved=s.regular || s.code==masked || s.code==libraries;
+-            s.exact=s.regular || s.code<3;
+-            s.updates=s.regular || s.code==libraries;
++            s.reserved=s.located && (i<2 || s.requiresBox());
++            s.exact=s.located && (s.regular || s.code<3);
++            s.updates=i>=2 && (s.regular || s.code==libraries);
+             if(s.updates) {
+                 s.last=IS::getTamedPieceType(s.type);
+                 s.attempt=order[unsigned(s.type)];
+                 for(int b=0;b<8;++b)
+                     if(IS::hasLimitPieceTypesByAttemptOrder[b]==s.attempt)s.limitBit=1u<<b;
+             }
+-            for(int k=0;k<15;++k)s.tests[k]=s.place.test(k);
+-            s.region=s.tests[0];
+-            for(int k=0;k<10;++k) {
+-                s.region.expandTo(s.tests[k]);
+-                if(!canStrongholdGoDeeper(s.tests[k]))s.initial|=1<<k;
+-            }
++            // Static boxes, masks and change lists must never read a
++            // placeholder origin. The particle will bind these slots.
++            if(!s.located)continue;
++            s.prepareGeometry(s.place);
+             if(i==0)s.box=Box(2,64,2,6,74,6);
+-            else if(s.exact)s.box=s.place.actual(s.code);
+-            else if(s.code==libraries)s.box=s.tests[7];
+-            else s.box=s.tests[0];
++            else if(s.code<3)s.box=s.place.actual(s.code);
++            else s.box=s.guaranteed(s.place);
+             if(s.reserved)boxes.push_back(s.box);
+         }
+         for(int i=0;i<n;++i) {
+             Slot& s=slots[i];
++            if(!s.located)continue;
+             if(i>=2 && s.code==masked){
+-                for(int k:{0,1,2,3,6,8}) {
+-                    Box test=s.tests[unsigned(IS::getAssignedCollisionCheckBoxType(PieceTypeSelection::attemptOrder[k]))];
++                for(int k=3;k<15;++k)if(s.visible&(1u<<k)) {
++                    Box test=s.place.actual(k);
+                     for(int b=0;b<n;++b)if(b!=i && slots[b].reserved && test.intersectWith(slots[b].box))
+                         s.allowed&=~(1<<k);
+                 }
+             }
+             if(s.reserved || s.code<3) {
+-                for(int k=2;k<n;++k)if(k!=i) {
++                for(int k=2;k<n;++k)if(k!=i && slots[k].located) {
+                     Mask m=slots[k].intersects(s.box);
+-                    if(m)s.changes.push_back({uint16_t(k),m});
++                    if(m)s.changes.push_back({k,m});
+                 }
+             }
+             if(i>=2)initMask[i]=s.initial;
+@@ -311,11 +342,20 @@
+                 auto& s=slots[k];j.branch*=s.branch;
+                 if(!(s.visible & (1u<<none)))++j.need,++required;
+                 if(s.limitBit)++j.limited;
+-                if(!j.first && s.updates)j.first=1u<<s.last;
+-                else if(!j.first && (s.code==masked || s.code==flat || s.code==other))j.first=1u<<16;
+-                j.hasRare|=s.code<3 || s.code==none || s.code==12;
++                // An unobserved earlier connector can change lastPlaced.
++                if(!j.first && s.updates) {
++                    j.first=1u<<s.last;
++                    for(int side=0;obs.nodes[i].ch[side]!=k;++side) {
++                        auto& node=obs.nodes[i];
++                        if(node.ch[side]<0 && (!side || !node.branchAttemptLikelihood ||
++                           (*node.branchAttemptLikelihood)[side]>0))j.first=1u<<16;
++                    }
++                }
++                else if(!j.first && (s.code==masked || s.code==flat || (s.code==other && !s.shortOnly())))j.first=1u<<16;
++                j.hasRare|=s.shortOnly() || s.code==none || s.code==12;
+                 j.endCandidate &= s.code==none || s.code==flat;
+-                s.terminal = s.code<3 || s.code==none;
++                s.terminal = s.shortOnly() || s.code==none;
++                if(!s.located)continue;
+                 for(int b=0;b<a;++b) {
+                     auto& q=slots[j.child[b]];
+                     if(q.reserved || q.code<3)s.siblings=combine(s.siblings,s.intersects(q.box));
+@@ -323,15 +363,15 @@
+             }
+             if(j.hasRare)for(int a=0;a<j.n;++a) {
+                 auto& s=slots[j.child[a]];
+-                if(!s.terminal || s.forcedNone)continue;
++                if(!s.located || !s.terminal || s.forcedNone)continue;
+                 bool guaranteed=false;
+                 for(int b=0;b<n;++b) {
+                     auto& t=slots[b];
+-                    if(!(t.reserved || t.code<3) || ancestor(j.child[a],b))continue;
++                    if(!t.located || !(t.reserved || t.code<3) || ancestor(j.child[a],b))continue;
+                     Mask m=s.intersects(t.box);
+                     if(!(m&1))continue;
+                     int v=m>>10;
+-                    if(s.code==none ? v==0||v==4 : v==s.code+1) {
++                    if(s.code==none ? v==0||v==4 : s.acceptsLength(v)) {
+                         if(t.parent!=i && !ancestor(i,t.parent)) {
+                             if(s.source==-1)s.source=t.parent;
+                             else if(s.source!=t.parent)s.source=-2;
+@@ -356,10 +396,11 @@
+         }
+         for(int k=2;k<n;++k) {
+             auto& s=slots[k];
+-            if(s.code<3)shorts.push_back(k);
++            if(!s.located)continue;
++            if(s.shortOnly())shorts.push_back(k);
+             if(s.source<1 || s.delay==1 || jobs[s.parent].timed)continue;
+             int a=s.source,b=s.parent;
+-            Gate g{k,{},{},s.code<3?.035:jobs[s.parent].endCandidate?.15:.055};
++            Gate g{k,{},{},s.shortOnly()?.035:jobs[s.parent].endCandidate?.15:.055};
+             while(a!=b && a>0 && b>0) {
+                 if(a>b) { g.src.push_back(a);a=slots[a].parent; }
+                 else { g.dst.push_back(b);b=slots[b].parent; }
+@@ -373,7 +414,7 @@
+             for(int a=0;a<j.n;++a) {
+                 auto& s=slots[j.child[a]];
+                 if(s.updates)j.finalType=s.last;
+-                else if(s.code==flat || s.code==masked || s.code==other)j.finalType=-1;
++                else if(s.code==flat || s.code==masked || (s.code==other && !s.shortOnly()))j.finalType=-1;
+             }
+             if(j.finalType<0)continue;
+             j.addProductive=-1;
+@@ -392,12 +433,13 @@
+         index.cells.resize(Index::width*Index::width*Index::height);
+         for(int i=2;i<n;++i) {
+             auto& s=slots[i];
+-            index.cover(s.region,8,6,[&](Cell& cell){cell.observers.push_back(uint8_t(i));});
++            if(!s.located)continue;
++            index.cover(s.region,8,6,[&](Cell& cell){cell.observers.push_back(i);});
+             if(s.reserved) {
+                 held.set(i);
+                 index.cover(s.box,16,11,[&](Cell& cell){cell.reserved.set(i);});
+             }
+-            if(s.terminal && (!s.hasSource || s.code<3))
++            if(s.terminal && (!s.hasSource || s.shortOnly()))
+                 index.cover(s.tests[0],16,11,[&](Cell& cell){cell.nearTarget=true;});
+         }
+         buildChoices();
+@@ -410,14 +452,14 @@
+         for(auto& job:jobs)for(int a=0;a+1<job.n;++a) {
+             int id=job.child[a];
+             auto& s=slots[id];
+-            if(s.code!=masked && s.code!=flat)continue;
++            if(!s.located || (s.code!=masked && s.code!=flat))continue;
+             job.choice=s.choice=int(choices.size());
+             auto& choice=choices.emplace_back();
+             choice.pos=a;
+             for(int k=0;k<16;++k) {
+                 if(!(s.visible&(1<<k)))continue;
+                 if(k>=3 && k<15) {
+-                    if(s.code==masked && !(s.allowed & (1<<order[unsigned(types[k])])))continue;
++                    if(s.code==masked && !(s.allowed & (1<<k)))continue;
+                     if(s.code==flat && find_intersecting(boxes,s.place.actual(k))!=-1)continue;
+                 }
+                 choice.possible|=1u<<k;
+@@ -449,7 +491,7 @@
+             if(r<=0)return 0;
+             prob*=r;
+             if(next.updates)prev=next.last,limits|=willFill&next.limitBit;
+-            else if(next.code>=masked)prev=noLast;
++            else if(next.code>=masked && !next.shortOnly())prev=noLast;
+         }
+         return prob;
+     }
+@@ -485,12 +527,12 @@
+         }
+         return p*sum;
+     }
+-    template<class Masks>
+-    double estimate(int id,const Masks& masks,unsigned prev,unsigned limits,bool anchor=false, unsigned willFill=0) const {
++    template<class Masks,class Slots>
++    double estimate(int id,const Slots& view,const Masks& masks,unsigned prev,unsigned limits,bool anchor=false, unsigned willFill=0) const {
+         const auto& j=jobs[id];
+         double p=1;
+         for(int a=0;a<j.n;++a) {
+-            int c=j.child[a];auto& s=slots[c];
++            int c=j.child[a];auto& s=view[c];
+             double q=(anchor && s.terminal) ? 1:s.probability(combine(masks[c],s.siblings),prev,limits);
+             if(q<=0)return 0;
+             p*=q;
+@@ -498,7 +540,7 @@
+                 prev=s.last;
+                 limits |= s.limitBit&willFill;
+             }
+-            else if(s.code>=masked)prev=noLast;
++            else if(s.code>=masked && !s.shortOnly())prev=noLast;
+         }
+         return p;
+     }
+@@ -507,19 +549,20 @@
+         // unobserved frontier choices when constructing reference masses.
+         utils::Xoshiro256pp rng(2718281);
+         constexpr int rounds=128;
+-        std::array<double,cap> sums{};
++        std::vector<double> sums(jobs.size());
++        std::vector<int> queue(jobs.size());
+         for(int r=0;r<rounds;++r) {
+             auto state=initMask;
+             auto mark=[&](int b) {
+                 for(auto [i,m]:slots[b].changes)state[i]=combine(state[i],m);
+             };
+             mark(0);mark(1);
+-            int queue[cap]{1},len=1;
++            queue[0]=1;int len=1;
+             while(len) {
+                 int idx=rng.nextInt(len),i=queue[idx];queue[idx]=queue[--len];
+                 auto& j=jobs[i];
+                 unsigned prev=unsigned(PieceTypeSelection::attemptOrder[rng.nextInt(11)]);
+-                sums[i]+=estimate(i,state,prev,0,true);
++                sums[i]+=estimate(i,slots,state,prev,0,true);
+                 for(int a=0;a<j.n;++a) {
+                     int c=j.child[a];mark(c);if(jobs[c].n)queue[len++]=c;
+                 }
+--- a/local_signal.hpp
++++ b/local_signal.hpp
+@@ -29,7 +29,7 @@
+             f.g=r.number[c];
+             for(int i=2;i<int(l.slots.size());++i) {
+                 auto& x=l.slots[i];
+-                if(l.jobs[i].n || x.terminal || x.type==T::LIBRARY || l.ancestor(t.parent,i))continue;
++                if(!x.located || l.jobs[i].n || x.terminal || x.type==T::LIBRARY || l.ancestor(t.parent,i))continue;
+                 bool known=x.regular;
+                 float reach=0;
+                 if(x.code==masked || x.code==flat)
+@@ -68,9 +68,8 @@
+         x[7]=.19f*std::min(p.available,10);
+         x[8]=.50f*p.need/std::max(1,p.available);
+         x[9]=.6f*l.loose.size();
+-        x[10]=s.code==0;
+-        x[11]=s.code==1;
+-        x[12]=s.code==2;
++        if(s.shortOnly())for(int k=0;k<3;++k)
++            x[10+k]=float(s.acceptsLength(k+1))/std::popcount(s.visible);
+         x[13]=s.code==none;
+         x[14]=.14f*s.place.depth;
+         x[15]=.48f*j.n;
+@@ -148,7 +147,7 @@
+             int i=j.child[a];auto& q=l.slots[i];
+             if(i==f.c){x[52]=.6f*a;break;}
+             if(q.updates)prev=q.last;
+-            else if(q.code>=masked)prev=noLast;
++            else if(q.code>=masked && !q.shortOnly())prev=noLast;
+         }
+         if(s.code==none) {
+             float now=float(s.probability(m,prev,limits));
+--- a/reach.hpp
++++ b/reach.hpp
+@@ -44,8 +44,10 @@
+     float score(const Place& p,const Slot& goal) const {
+         int ix=index(p,goal.place);
+         if(ix<0 || p.doomed())return 0;
+-        unsigned offset=(goal.code==none?noneRow:goal.code)*block;
+-        return value[scores[offset+ix]];
++        if(goal.code==none)return value[scores[noneRow*block+ix]];
++        float total=0;
++        for(int k=0;k<3;++k)if(goal.acceptsLength(k+1))total+=value[scores[k*block+ix]];
++        return std::min(total,1.f);
+     }
+ };
+ }
+--- a/remote.hpp
++++ b/remote.hpp
+@@ -10,7 +10,7 @@
+     std::array<int,limit> ids{};
+     std::array<int,Routes::maxGoals> which{};
+     std::array<float,limit> initial{},fraction{},background{};
+-    std::array<std::array<float,cap>,limit> root{};
++    std::array<std::vector<float>,limit> root;
+     std::shared_ptr<const Reach> grid;
+     int count=0;
+     bool prepared=false;
+@@ -23,7 +23,7 @@
+         int f=goal.blocker(b);
+         if(goal.code==none)return f==0 || f==4?1.f:0.f;
+         if(!f)return -1;
+-        return f==goal.code+1?1.f:0.f;
++        return goal.acceptsLength(f)?1.f:0.f;
+     }
+     float offered(const Place& p,int k,const Box& b,const Slot& goal) const {
+         float u=contact(goal,b);
+@@ -55,17 +55,18 @@
+         for(int g=0;g<r.goals && count<limit;++g) {
+             auto& target=l.slots[r.target[g]];
+             if(l.jobs[target.parent].timed || target.parent==closer)continue;
+-            if(r.initial[g]<=0.f || (!r.refined[g] && r.initial[g]>(target.code<3?.027f:.011f)))continue;
++            if(r.initial[g]<=0.f || (!r.refined[g] && r.initial[g]>(target.shortOnly()?.027f:.011f)))continue;
+             if(!grid) {
+                 auto tab=std::make_shared<Reach>();
+                 if(!tab->read())return;
+                 grid=std::move(tab);
+             }
+             int v=count++;
++            root[v].resize(l.slots.size());
+             which[g]=v;ids[v]=g;
+             for(int i=2;i<int(l.slots.size());++i) {
+                 auto& x=l.slots[i];
+-                if(l.jobs[i].n || x.terminal || x.type==T::LIBRARY || l.ancestor(target.parent,i))continue;
++                if(!x.located || l.jobs[i].n || x.terminal || x.type==T::LIBRARY || l.ancestor(target.parent,i))continue;
+                 if(x.code==masked || x.code==flat)
+                     root[v][i]=Reach::discount*grid->score(x.place,target);
+                 else if(x.regular && observation::maxChildCount(O(x.code))) {
+@@ -78,7 +79,7 @@
+                 initial[v]+=root[v][i];
+             }
+             fraction[v]=r.initial[g]<.0005f?.74f:.46f;
+-            background[v]=target.code<3?.0008f+.06f*std::min(.02f,initial[v]):.0048f;
++            background[v]=target.shortOnly()?.0008f+.06f*std::min(.02f,initial[v]):.0048f;
+             if(r.refined[g]) {
+                 fraction[v]=.16f;
+                 background[v]=.00014f+.065f*std::min(.008f,r.initial[g]);
+--- a/rich.hpp
++++ b/rich.hpp
+@@ -119,7 +119,7 @@
+                     }
+                     x[111]+=.071f*minFit;
+                     if(!j.hasRare && j.choice<0) {
+-                        float u=float(l.estimate(id,p.masks,noLast,limits,false,lastUnit)/std::max(1e-12,j.mass));
++                        float u=float(l.estimate(id,p.deferred.view(l),p.masks,noLast,limits,false,lastUnit)/std::max(1e-12,j.mass));
+                         float d=std::clamp(u-1.f,-1.f,2.f);
+                         x[112]+=.69f*d;
+                         x[113]=std::max(x[113],d);
+@@ -165,13 +165,13 @@
+             float prior=g>=0?p.routes->initial[g]:0.f;
+             if(p.matched(c)) {
+                 x[75]+=.5f;
+-                x[116]+=s.code<3;
++                x[116]+=s.shortOnly();
+                 x[117]+=j.timed;
+                 x[118]+=reached;
+                 x[119]+=float(prior<.01f);
+                 continue;
+             }
+-            bool sh=s.code<3;
++            bool sh=s.shortOnly();
+             if(sh)x[76]+=.8f;
+             else if(!j.timed)x[77]+=.8f;
+             else {++waiting;pending+=reached;}
+@@ -211,7 +211,7 @@
+         for(auto& g:l.gates) {
+             auto& s=l.slots[g.connector];
+             if(p.status[s.parent]==2 || p.matched(g.connector))continue;
+-            if(l.slots[g.connector].code<3)x[136]+=.66f;
++            if(l.slots[g.connector].shortOnly())x[136]+=.66f;
+             if(p.status[g.src.front()]==1)x[137]+=.66f;
+             if(p.status[s.parent]==1 && p.status[g.src.front()]!=1)x[138]+=.76f;
+             if(!p.status[s.parent] && !p.status[g.src.front()])x[139]+=.46f;
+--- a/routes.hpp
++++ b/routes.hpp
+@@ -69,8 +69,8 @@
+     struct Cursor { int piece,stem; };
+     std::vector<Action> actions;
+     std::vector<Stem> stems;
+-    std::array<std::vector<int>,cap> entries;
+-    std::array<int,cap> number{};
++    std::vector<std::vector<int>> entries;
++    std::vector<int> number;
+     std::array<int,maxGoals> target{};
+     std::array<float,maxGoals> initial{};
+     std::array<bool,maxGoals> refined{};
+@@ -95,7 +95,7 @@
+             int dx=std::max(0,std::max(p.x-b.maxX,b.minX-p.x));
+             int dz=std::max(0,std::max(p.z-b.maxZ,b.minZ-p.z));
+             if(dx+dz>21+15*(steps-1))return false;
+-            if(s.code<3) {
++            if(s.shortOnly()) {
+                 if(p.y-1-6*steps>b.minY || p.y-1+2*(steps-1)<b.minY)return false;
+             } else if(p.y-1-6*steps>b.maxY || p.y+9+2*(steps-1)<b.minY)return false;
+             if(steps==1) {
+@@ -146,7 +146,7 @@
+                 Box b=p.actual(k);
+                 if(s.tests[0].intersectWith(b)) {
+                     int f=s.blocker(b);
+-                    if(s.code==none?(f==0 || f==4):f==s.code+1)a.potential[k]=1;
++                    if(s.code==none?(f==0 || f==4):s.acceptsLength(f))a.potential[k]=1;
+                     if(f || a.potential[k]) {
+                         a.average+=float(prob)*a.potential[k];
+                         a.depths.mass[0]+=float(prob)*a.potential[k];
+@@ -173,7 +173,7 @@
+         }
+         void root(int i,int steps) {
+             const auto& x=l.slots[i];
+-            if(l.jobs[i].n || x.terminal || x.code==libraries || x.code>flat)return;
++            if(!x.located || l.jobs[i].n || x.terminal || x.code==libraries || x.code>flat)return;
+             if(x.code==masked || x.code==flat) {
+                 if(!plausible(x.place,steps))return;
+                 int a=fromDoor(x.place,0,steps,i,1);
+@@ -191,7 +191,8 @@
+         }
+     };
+     void build(const Layout& l,const Obs& obs) {
+-        number.fill(-1);
++        entries.resize(l.slots.size());
++        number.assign(l.slots.size(),-1);
+         actions.emplace_back();stems.emplace_back();
+         for(int phase=0;phase<2;++phase)for(int c:l.loose) {
+             if(goals>=maxGoals || visited>=170000)return;
+--- a/smoothing.hpp
++++ b/smoothing.hpp
+@@ -36,8 +36,8 @@
+     }
+     // Choose the longest lookahead with enough independent lineages.
+     // A collapse in a late batch should not erase an informative prefix.
+-    void smooth(unsigned m,std::array<double,cap>& result) const {
+-        result.fill(1.);
++    void smooth(unsigned m,std::vector<double>& result) const {
++        result.assign(m,1.);
+         if(frames.empty())return;
+         int n=int(frames.size()),count=int(frames[0].parent.size());
+         std::vector<double> w(count),tmp(count);
+--- a/state.hpp
++++ b/state.hpp
+@@ -125,7 +125,7 @@
+             if(p.status[s.parent]==2)continue;
+             bool reached=p.status[s.parent]==1;
+             if(p.matched(c)) {x[75]+=.5f;continue;}
+-            bool sh=s.code<3;
++            bool sh=s.shortOnly();
+             if(sh)x[76]+=.8f;
+             else if(!j.timed)x[77]+=.8f;
+             else {++waiting;pending+=reached;}

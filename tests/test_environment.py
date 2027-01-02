@@ -17,14 +17,49 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.env.get_observed_ancestry_hash(), {42: 0, 42000000294: 1})
         self.assertEqual(self.env.get_action_frontiers_ancestry_hash(), {42000000294: 1})
         self.assertEqual(self.env.step(42000000294), 1.5)
-        frontiers = {494826422153510924: 2, 494826422153510925: 3, 494826422153510928: 5}
+        empty = 494826422153510926
+        frontiers = {494826422153510924: 2, 494826422153510925: 3, empty: 4, 494826422153510928: 5}
+        # Even a visibly absent attempt is a benchmark action until checked.
         self.assertEqual(self.env.get_action_frontiers_ancestry_hash(), frontiers)
-        self.assertEqual(self.env.get_observed_ancestry_hash(), {42: 0, 42000000294: 1, **frontiers})
+        observed = {42: 0, 42000000294: 1, **frontiers}
+        self.assertEqual(self.env.get_observed_ancestry_hash(), observed)
         self.assertEqual(self.env.get_observed_count(), 6)
         self.assertEqual(self.env.get_actions(), [2, 3, 4, 5])
-        self.env.step_index(4)
+        self.assertNotIn(str(empty), short_sighted_map(self.env))
+        self.env.step(empty)
         self.assertEqual(self.env.get_visited(), [0, 1, 4])
+        self.assertEqual(self.env.get_observed_ancestry_hash(), observed)
+        self.assertNotIn(str(empty), short_sighted_map(self.env))
+        del frontiers[empty]
         self.assertEqual(self.env.get_action_frontiers_ancestry_hash(), frontiers)
+
+    def test_hidden_attempts_keep_their_observation_hash_after_checking(self):
+        world = generate_stronghold(1444, -23, 15)
+        env = ShortSightedEnvironment(world)
+        env.step_index(1)
+        # Slots 2 and 4 look identical. Only slot 4 generated a room.
+        straight, empty, room = 494826422153510924, 494826422153510926, 494826422153510928
+        frontiers = env.get_action_frontiers_ancestry_hash()
+        self.assertEqual(frontiers, {straight: 2, empty: 3, room: 4})
+        self.assertEqual(list(frontiers.values()), env.get_actions())
+        observed = {42: 0, 42000000294: 1, **frontiers}
+        self.assertEqual(env.get_observed_ancestry_hash(), observed)
+        by_index = ShortSightedEnvironment(world)
+        by_index.step_index(1)
+        self.assertEqual(env.step(empty), by_index.step_index(3))
+        self.assertEqual(env.get_observation(), by_index.get_observation())
+        self.assertEqual(env.get_visited(), [0, 1, 3])
+        self.assertEqual(env.get_action_costs(), by_index.get_action_costs())
+        self.assertEqual(env.get_observation()["nodes"][3]["outcome_likelihood"], [0] * 15 + [1])
+        self.assertEqual(env.get_observed_ancestry_hash(), observed)
+        self.assertEqual(env.get_action_frontiers_ancestry_hash(), {straight: 2, room: 4})
+        self.assertNotIn(str(empty), short_sighted_map(env))
+        self.assertEqual(short_sighted_map(env)[str(room)], "hidden")
+        with self.assertRaises(ValueError):
+            env.step(empty)
+        self.assertEqual(env.step(room), by_index.step_index(4))
+        self.assertEqual(env.get_observation(), by_index.get_observation())
+        self.assertEqual(env.get_observed_ancestry_hash()[empty], 3)
 
     def test_public_observation_is_portable_and_detached(self):
         other = ShortSightedEnvironment(self.world)
@@ -56,7 +91,7 @@ class EnvironmentTests(unittest.TestCase):
             self.assertEqual(short_sighted_map(env)["42"], "visited")
             self.assertNotIn(slot, short_sighted_map(env))
             env.step(42000000294)
-            self.assertEqual(int(slot) in env.get_action_frontiers_ancestry_hash(), real)
+            self.assertIn(int(slot), env.get_action_frontiers_ancestry_hash())
             self.assertEqual(short_sighted_map(env)[slot], "hidden")
             if real:
                 env.step(int(slot))
@@ -80,7 +115,7 @@ class EnvironmentTests(unittest.TestCase):
                         seen.add(expected)
                 if len(seen) == 2:
                     return
-                env.step(next(iter(frontier)))
+                env.step_index(next(iter(frontier.values())))
         self.fail(f"Missing narrow door cases, found {seen}")
         self.assertEqual(self.env.get_elapsed_time(), 0)
 

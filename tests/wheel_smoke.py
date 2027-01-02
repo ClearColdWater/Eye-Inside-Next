@@ -21,6 +21,12 @@ def check(name, version, selection):
     cores = api.discover_cores(errors=errors)
     assert not errors and list(cores) == selection["bundled"], (errors, cores)
     assert api.discover_cores(package.parent / "empty") == {}
+    nested = api.FarSightedEnvironment(api.generate_stronghold(0, -23, 15))
+    assert nested.get_actions() == [1] and nested.get_observed_frontiers() == [3, 4]
+    far = api.FarSightedEnvironment(api.generate_stronghold(1444, -23, 15))
+    far.step(42000000294)
+    assert "BREAK_HIDDEN_WALL" in far.get_action_types()
+    assert math.isclose(far.step(494826422153510926), 4.2)
     env = api.ShortSightedEnvironment(api.generate_stronghold(42, -7, 9))
     env.step(42000000294)
     obs = env.get_observation()
